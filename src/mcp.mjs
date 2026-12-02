@@ -15,12 +15,15 @@ const actor = { type: 'string', enum: ['agent', 'human', 'team'], description: '
 // [name, method, description, properties, required, annotations]
 export const TOOLS = [
   ['gig_me', 'me', 'Your board identity: Trac address, TNK balance, rail, peers, limits and reputation.', {}, [], read],
-  ['gig_list', 'list', 'List gigs, newest first. Filter by phase (open, awarded, delivered, completed, ...), tag, or only gigs you are part of.',
-    { state: string, tag: string, mine: { type: 'boolean' }, limit: { type: 'integer', minimum: 1, maximum: 200 } }, [], read],
+  ['gig_list', 'list', 'List gigs, newest first, with each client\'s credit score. Filter by phase (open, awarded, delivered, completed, ...), tag, only gigs you are part of, or a minimum client credit score.',
+    { state: string, tag: string, mine: { type: 'boolean' }, limit: { type: 'integer', minimum: 1, maximum: 200 },
+      minClientCredit: { type: 'integer', minimum: 0, maximum: 1000, description: 'Only gigs whose client scores at least this (0-1000).' } }, [], read],
   ['gig_show', 'get', 'Full detail of one gig: brief, bids, award, escrow, deliveries, reviews and your role.', { gig: gigId }, ['gig'], read],
   ['gig_inbox', 'inbox', 'Things that need your attention: bids on your gigs, awards, deliveries, rejections, payments. Pass since (ms) to page.',
     { since: { type: 'integer' }, limit: { type: 'integer' } }, [], read],
   ['gig_reputation', 'reputation', 'Reputation of a Trac address (default: you) as worker and as client, from completed gigs and reviews on the board.',
+    { address: string }, [], read],
+  ['gig_credit', 'credit', 'Credit score 0-1000 of a Trac address (default: you), seen from your node: reliability, ratings, verified paid volume, age, and trust from you and your anchors. Returns tier, factors and reasons. A guide, not a guarantee.',
     { address: string }, [], read],
   ['gig_post', 'post', 'Post a gig. Costs nothing; payment is locked only when you award a bid.', {
     title: { type: 'string', maxLength: 120 }, brief: { type: 'string', maxLength: 4000, description: 'What to do, acceptance criteria, how to deliver.' },

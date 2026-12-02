@@ -16,6 +16,7 @@ export const ACTORS = ['agent', 'human', 'team'];
 const HEX64 = /^[a-f0-9]{64}$/;
 const AMOUNT = /^(0|[1-9]\d{0,11})(\.\d{1,18})?$/;
 const ADDRESS = /^[a-z]{1,16}1[02-9ac-hj-np-z]{20,100}$/;
+export const isAddress = value => typeof value === 'string' && ADDRESS.test(value);
 
 export function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';

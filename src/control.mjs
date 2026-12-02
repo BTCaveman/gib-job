@@ -8,7 +8,7 @@ import { join } from 'node:path';
 const controlFile = data => join(data, 'control.json');
 
 export const METHODS = {
-  read: ['me', 'list', 'get', 'inbox', 'reputation', 'awardQuote', 'escrow', 'panel', 'odds'],
+  read: ['me', 'list', 'get', 'inbox', 'reputation', 'credit', 'awardQuote', 'escrow', 'panel', 'odds'],
   write: ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'review'],
   money: ['award', 'accept', 'refund'],
 };

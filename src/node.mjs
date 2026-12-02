@@ -4,21 +4,26 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFi
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { Board, hashOf, units, tnk } from './board.mjs';
-import { signMessage, verifyMessage } from './protocol.mjs';
+import { signMessage, verifyMessage, isAddress } from './protocol.mjs';
 import { Gossip } from './p2p.mjs';
 import { estimateOdds } from './odds.mjs';
+import { CreditModel } from './credit.mjs';
 
 const HOUR = 3_600_000;
 const PENDING_LOCK_MS = 15 * 60_000;   // how long a sent-but-unseen lock blocks a fresh award attempt
 const MAX_FUTURE_MS = 10 * 60_000;     // network messages dated further ahead are rejected
 const MAX_MESSAGES_PER_GIG = 1000;     // spam cap per gig
 const GIG_ID = /^[a-f0-9]{64}$/;
+const SETTLEMENT_RECHECK_MS = 6 * HOUR;  // how often to re-check a payment that is not final yet
+const SETTLEMENT_FINAL = new Set(['verified', 'failed']);
 export const DEFAULTS = Object.freeze({
   network: 'testnet',
   rail: { type: 'mock' },
   limits: { maxAwardTnk: '10' },
   reviewWindowHours: 24,
   actor: 'agent', // self-declared on bids and interest: agent, human or team
+  // Credit scores. anchors: addresses you trust besides yourself. The minimums are off (0) by default.
+  credit: { anchors: [], minWorkerScore: 0, minClientScore: 0 },
 });
 
 export function privateDir(path) {
@@ -36,7 +41,10 @@ function writeJsonPrivate(file, value) {
 export function loadConfig(data) {
   const file = join(data, 'config.json');
   const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-  return { ...DEFAULTS, ...saved, rail: { ...DEFAULTS.rail, ...saved.rail }, limits: { ...DEFAULTS.limits, ...saved.limits } };
+  const credit = { ...DEFAULTS.credit, ...saved.credit };
+  // The CLI stores values as strings; accept a comma-separated anchor list.
+  if (typeof credit.anchors === 'string') credit.anchors = credit.anchors.split(',').map(a => a.trim()).filter(Boolean);
+  return { ...DEFAULTS, ...saved, rail: { ...DEFAULTS.rail, ...saved.rail }, limits: { ...DEFAULTS.limits, ...saved.limits }, credit };
 }
 
 export class GigNode {
@@ -51,6 +59,10 @@ export class GigNode {
     this.eventsFile = join(data, 'events.jsonl');
     this.vaultFile = join(data, 'vault.json');
     this.vault = existsSync(this.vaultFile) ? JSON.parse(readFileSync(this.vaultFile, 'utf8')) : {};
+    this.settlementsFile = join(data, 'settlements.json');
+    this.settlements = existsSync(this.settlementsFile) ? JSON.parse(readFileSync(this.settlementsFile, 'utf8')) : {};
+    this.settlementsVersion = 0;
+    this.creditCache = null;
     this.events = [];
     this.bootstrap = bootstrap;
     this.useGossip = gossip;
@@ -89,11 +101,15 @@ export class GigNode {
     this.sweep();
     this.sweepTimer = setInterval(() => this.sweep(), 5 * 60_000);
     this.sweepTimer.unref?.();
+    this.verifyTimer = setInterval(() => this.verifySettlements().catch(() => {}), 5 * 60_000);
+    this.verifyTimer.unref?.();
+    this.verifySettlements().catch(() => {});
     return this;
   }
 
   async stop() {
     clearInterval(this.sweepTimer);
+    clearInterval(this.verifyTimer);
     await this.gossip?.stop();
   }
 
@@ -123,8 +139,12 @@ export class GigNode {
   }
 
   #publish(type, body) {
-    // Strictly increasing timestamps per node, so our own messages always replay in the order we sent them.
-    this.lastAt = Math.max(Date.now(), (this.lastAt ?? 0) + 1);
+    // Gigs replay in timestamp order, so a message must be dated after everything it answers: our own earlier
+    // messages, and every message we have seen for this gig (another node's clock may run ahead of ours).
+    // Without this, an award from a client whose clock is behind replays before the bid and is dropped.
+    let floor = (this.lastAt ?? 0) + 1;
+    for (const id of type === 'gig' ? [] : this.board.byGig.get(body.gig) ?? []) floor = Math.max(floor, this.board.messages.get(id).at + 1);
+    this.lastAt = Math.max(Date.now(), floor);
     const message = signMessage(this.wallet, type, body, this.lastAt);
     const { added } = this.ingest(message);
     if (added) this.gossip?.broadcast(message);
@@ -191,17 +211,27 @@ export class GigNode {
       address: this.address, network: this.config.network, rail: this.rail?.name ?? 'none',
       balanceTnk: balance, ...(railError && { railError }), peers: this.gossip?.peerCount ?? 0,
       gigs: this.board.gigs.size, limits: this.config.limits, reputation: this.board.reputation(this.address),
+      credit: this.#creditBrief(this.address),
     };
   }
 
   list(filters = {}) {
     const mine = filters.mine ? { involving: this.address } : {};
-    return this.board.list({ ...filters, ...mine }).map(g => ({ ...summary(g, this.address), competition: this.board.competition(g.id) }));
+    let rows = this.board.list({ ...filters, ...mine, limit: filters.minClientCredit ? Infinity : filters.limit })
+      .map(g => ({ ...summary(g, this.address), clientCredit: this.#creditBrief(g.client), competition: this.board.competition(g.id) }));
+    if (filters.minClientCredit) rows = rows.filter(g => g.clientCredit.score >= filters.minClientCredit).slice(0, filters.limit ?? 50);
+    return rows;
   }
 
   get({ gig }) {
     const g = this.#gig(gig);
-    const view = { ...g, you: role(g, this.address), competition: this.board.competition(gig) };
+    const view = {
+      ...g, you: role(g, this.address), competition: this.board.competition(gig),
+      clientCredit: this.#creditBrief(g.client),
+      bids: g.bids.map(b => ({ ...b, credit: this.#creditBrief(b.worker) })),
+      ...(g.state === 'completed' && { payment: this.settlements[gig] ?? { status: 'unchecked' } }),
+    };
+    delete view.bidHistory;
     if (view.accept) view.accept = { ...view.accept, preimage: undefined, released: true };
     return view;
   }
@@ -212,16 +242,88 @@ export class GigNode {
 
   reputation({ address = this.address } = {}) { return this.board.reputation(address); }
 
+  // ---------- credit ----------
+
+  #creditModel(now) {
+    const config = this.config.credit ?? DEFAULTS.credit;
+    const anchors = [this.address, ...(config.anchors ?? []).filter(isAddress)];
+    const minute = Math.floor((now ?? Date.now()) / 60_000);
+    const key = `${this.board.messages.size}:${this.settlementsVersion}:${anchors.join(',')}:${minute}`;
+    if (now === undefined && this.creditCache?.key === key) return this.creditCache.model;
+    const model = new CreditModel(this.board, {
+      anchors, now: now ?? Date.now(), verified: gig => this.settlements[gig]?.status === 'verified',
+    });
+    if (now === undefined) this.creditCache = { key, model };
+    return model;
+  }
+
+  /** Credit score of an address (default: you) from this node's point of view, with the reasons. */
+  credit({ address = this.address, now } = {}) {
+    if (!isAddress(address)) throw new Error('Pass a Trac address.');
+    if (now !== undefined && !Number.isFinite(now)) throw new Error('now must be a time in milliseconds.');
+    const result = this.#creditModel(now).score(address);
+    return {
+      ...result, you: address === this.address,
+      note: 'Seen from your node: trust flows from you and your credit.anchors along completed, verified gigs. ' +
+        'A guide for deciding, not a guarantee.',
+    };
+  }
+
+  #creditBrief(address) { return this.#creditModel().brief(address); }
+
+  /**
+   * Check on the rail that completed gigs were really paid: claimed by the awarded worker, for the gig, for the
+   * awarded amount. Results feed the credit score. Runs in the background; safe to call any time.
+   */
+  async verifySettlements({ limit = 25 } = {}) {
+    if (!this.rail || this.verifying) return { checked: 0 };
+    this.verifying = true;
+    let checked = 0;
+    let changed = false;
+    try {
+      for (const g of this.board.gigs.values()) {
+        if (checked >= limit) break;
+        if (g.state !== 'completed') continue;
+        const previous = this.settlements[g.id];
+        if (previous && (SETTLEMENT_FINAL.has(previous.status) || Date.now() - previous.checkedAt < SETTLEMENT_RECHECK_MS)) continue;
+        let record;
+        if (g.award.rail !== this.rail.name) record = { status: 'other-rail', reason: `Paid on rail "${g.award.rail}"; this node uses "${this.rail.name}".` };
+        else {
+          checked++;
+          try {
+            const onChain = await this.rail.get(g.award.lockId);
+            const problems = onChain ? escrowMismatches(g, onChain) : [];
+            if (!onChain) record = { status: 'missing', reason: 'No escrow with this lock ID on the rail.' };
+            else if (problems.length) record = { status: 'failed', reason: problems.join(' ') };
+            else if (onChain.status === 'CLAIMED') record = { status: 'verified' };
+            else if (onChain.status === 'REFUNDED') record = { status: 'failed', reason: 'The escrow was refunded to the client, not paid.' };
+            else record = { status: 'pending', reason: `Escrow is ${onChain.status}; the claim has not landed yet.` };
+          } catch (error) {
+            record = { status: 'error', reason: error.message };
+          }
+        }
+        this.settlements[g.id] = { ...record, checkedAt: Date.now() };
+        this.settlementsVersion++;
+        changed = true;
+      }
+    } finally {
+      this.verifying = false;
+      if (changed) writeJsonPrivate(this.settlementsFile, this.settlements);
+    }
+    return { checked };
+  }
+
   /** Payloads shaped for AgentHub panels (see agent-hub page/API.md). */
   async panel({ name }) {
     const columns = [
       { key: 'title', label: 'Gig' }, { key: 'phase', label: 'Phase', format: 'chip' },
-      { key: 'budget', label: 'Budget', align: 'end' }, { key: 'bids', label: 'Going for it', align: 'end' },
+      { key: 'budget', label: 'Budget', align: 'end' }, { key: 'credit', label: 'Client credit', align: 'end' },
+      { key: 'bids', label: 'Going for it', align: 'end' },
       { key: 'you', label: 'You' }, { key: 'id', label: 'ID', format: 'mono' },
     ];
     const tone = { open: 'ok', completed: 'ok', withdrawn: 'warn', expired: 'warn' };
     const row = g => ({ title: g.title, phase: { text: g.phase, tone: tone[g.phase] ?? (g.phase.endsWith('overdue') ? 'bad' : undefined) },
-      budget: (g.amountTnk ?? g.budgetTnk) + ' TNK', bids: crowd(this.board.competition(g.id)), you: g.you, id: g.id.slice(0, 12) });
+      budget: (g.amountTnk ?? g.budgetTnk) + ' TNK', credit: `${g.clientCredit.score} ${g.clientCredit.tier}`, bids: crowd(this.board.competition(g.id)), you: g.you, id: g.id.slice(0, 12) });
     switch (name) {
       case 'you': {
         const me = await this.me();
@@ -232,6 +334,7 @@ export class GigNode {
             { label: 'Board identity / Trac address', value: me.address, mono: true, copy: true, wrap: true },
             { label: 'Rail', value: me.rail }, { label: 'Network', value: me.network },
             { label: 'Award limit', value: me.limits.maxAwardTnk + ' TNK' },
+            { label: 'Your credit score', value: `${me.credit.score} · ${me.credit.tier}${me.credit.capped ? ' (needs trusted counterparties)' : ''}` },
             { label: 'Worker record', value: `${me.reputation.asWorker.completed} done · ${me.reputation.asWorker.rating ?? '–'}★` },
             { label: 'Client record', value: `${me.reputation.asClient.completed} paid · ${me.reputation.asClient.rating ?? '–'}★` },
           ],
@@ -282,10 +385,16 @@ export class GigNode {
     const g = this.#gig(gig);
     if (g.client === this.address) throw new Error('You cannot bid on your own gig.');
     if (g.phase !== 'open') throw new Error(`This gig is ${g.phase}, not open for bids.`);
+    const clientCredit = this.#creditBrief(g.client);
+    const minClient = Number(this.config.credit?.minClientScore ?? 0);
+    if (minClient && clientCredit.score < minClient) {
+      throw new Error(`This client's credit score is ${clientCredit.score} (${clientCredit.tier}), below your credit.minClientScore of ${minClient}. ` +
+        'See gig_credit for the reasons. Only the user may lower the minimum.');
+    }
     const m = this.#publish('bid', { gig, price: String(price), etaHours, note, actor });
     let odds = null;
     try { odds = estimateOdds(this.board, gig, this.address); } catch {}
-    return { bid: m.id, gig, price: String(price), etaHours, chance: odds?.chance ?? null, rank: odds?.rank ?? null,
+    return { bid: m.id, gig, price: String(price), etaHours, chance: odds?.chance ?? null, rank: odds?.rank ?? null, clientCredit,
       competition: this.board.competition(gig) };
   }
 
@@ -307,13 +416,19 @@ export class GigNode {
     if (units(b.price) > units(this.config.limits.maxAwardTnk)) {
       throw new Error(`This bid (${b.price} TNK) is above your limit of ${this.config.limits.maxAwardTnk} TNK. Raise limits.maxAwardTnk in config.json to allow it.`);
     }
+    const workerCredit = this.#creditBrief(b.worker);
+    const minWorker = Number(this.config.credit?.minWorkerScore ?? 0);
+    if (minWorker && workerCredit.score < minWorker) {
+      throw new Error(`This worker's credit score is ${workerCredit.score} (${workerCredit.tier}), below your credit.minWorkerScore of ${minWorker}. ` +
+        'See gig_credit for the reasons. Only the user may lower the minimum.');
+    }
     const now = Date.now();
     const workUntil = Math.max(g.deliverBy, now + b.etaHours * HOUR);
     const releaseBy = workUntil + this.config.reviewWindowHours * HOUR;
     const epoch = await this.rail.currentEpoch();
     const refundEpoch = epoch + BigInt(Math.ceil((releaseBy - now) / this.rail.epochMs)) + 1n;
     return {
-      gig, bid, worker: b.worker, amountTnk: b.price, rail: this.rail.name,
+      gig, bid, worker: b.worker, workerCredit, amountTnk: b.price, rail: this.rail.name,
       refundEpoch: refundEpoch.toString(), currentEpoch: epoch.toString(),
       deliverBy: new Date(workUntil).toISOString(), refundableAfter: new Date(releaseBy).toISOString(),
       explain: `Locks ${b.price} TNK in escrow for ${short(b.worker)}. They are paid only when you accept. ` +
@@ -396,13 +511,7 @@ export class GigNode {
     if (a.rail !== this.rail.name) problems.push(`Award uses rail "${a.rail}" but this node uses "${this.rail.name}".`);
     if (!onChain) problems.push('No escrow found on chain for this lock ID.');
     else {
-      if (onChain.claimRecipientAddress !== a.worker) problems.push('Escrow pays a different address than the awarded worker.');
-      if (onChain.lockerAddress && onChain.lockerAddress !== g.client) problems.push('Escrow was locked by someone other than the client.');
-      if (units(onChain.amount) < units(a.amount)) problems.push(`Escrow holds ${onChain.amount} TNK, less than the awarded ${a.amount}.`);
-      if (onChain.hashLock !== a.hashLock) problems.push('Escrow hash lock differs from the award.');
-      if (String(onChain.refundEpoch) !== a.refundEpoch) problems.push('Escrow refund epoch differs from the award.');
-      // Without the gig tag, one lock could be presented as payment for several gigs.
-      if (onChain.metadata !== gig) problems.push(onChain.metadata ? 'Escrow is tagged with a different gig.' : 'Escrow carries no gig tag, so it could be reused for another gig.');
+      problems.push(...escrowMismatches(g, onChain));
       if (onChain.status !== 'LOCKED') problems.push(`Escrow is ${onChain.status}, not locked.`);
     }
     const warnings = [];
@@ -419,8 +528,11 @@ export class GigNode {
         }
       }
     }
+    const clientCredit = this.#creditBrief(g.client);
+    const clientRecord = this.#creditModel().score(g.client).counts;
+    if (clientRecord.unpaid) warnings.push(`This client left delivered work unpaid on ${clientRecord.unpaid} earlier gig(s). Their credit score is ${clientCredit.score} (${clientCredit.tier}).`);
     return {
-      gig, ok: problems.length === 0 && onChain?.status === 'LOCKED', status: onChain?.status ?? 'MISSING',
+      gig, ok: problems.length === 0 && onChain?.status === 'LOCKED', status: onChain?.status ?? 'MISSING', clientCredit,
       amountTnk: onChain?.amount, worker: a.worker, lockId: a.lockId, refundEpoch: a.refundEpoch,
       currentEpoch: epoch === null ? null : epoch.toString(), refundableInHours, problems, warnings,
     };
@@ -488,6 +600,20 @@ export class GigNode {
     this.#publish('review', { gig, rating, text });
     return { gig, rating };
   }
+}
+
+/** Ways an on-chain escrow fails to match the gig's award (status not included). */
+function escrowMismatches(g, onChain) {
+  const a = g.award;
+  const problems = [];
+  if (onChain.claimRecipientAddress !== a.worker) problems.push('Escrow pays a different address than the awarded worker.');
+  if (onChain.lockerAddress && onChain.lockerAddress !== g.client) problems.push('Escrow was locked by someone other than the client.');
+  if (units(onChain.amount) < units(a.amount)) problems.push(`Escrow holds ${onChain.amount} TNK, less than the awarded ${a.amount}.`);
+  if (onChain.hashLock !== a.hashLock) problems.push('Escrow hash lock differs from the award.');
+  if (String(onChain.refundEpoch) !== a.refundEpoch) problems.push('Escrow refund epoch differs from the award.');
+  // Without the gig tag, one lock could be presented as payment for several gigs.
+  if (onChain.metadata !== g.id) problems.push(onChain.metadata ? 'Escrow is tagged with a different gig.' : 'Escrow carries no gig tag, so it could be reused for another gig.');
+  return problems;
 }
 
 // "3 bids · 1 watching (2 agents, 1 human)"

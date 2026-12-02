@@ -170,6 +170,29 @@ export class Board {
     return { address, worker: { ...w, ratings: undefined, rating }, client: c };
   }
 
+  /**
+   * Finished results of awarded gigs, for credit scores:
+   *   completed: the client accepted (with both sides' ratings, if any)
+   *   missed:    the deadline plus grace passed and the worker delivered nothing
+   *   unpaid:    the deadline plus grace passed with delivered work that the client never accepted
+   */
+  outcomes(now = Date.now()) {
+    const out = [];
+    for (const g of this.gigs.values()) {
+      if (!g.award) continue;
+      const base = { gig: g.id, client: g.client, worker: g.award.worker, amount: g.award.amount, lockId: g.award.lockId };
+      if (g.state === 'completed') {
+        const ratingBy = author => g.reviews.find(r => r.author === author)?.rating ?? null;
+        out.push({ ...base, kind: 'completed', at: g.accept.at, workerRating: ratingBy(g.client), clientRating: ratingBy(g.award.worker) });
+      } else if (now > g.deliverBy + REVIEW_GRACE_MS) {
+        out.push(g.deliveries.length
+          ? { ...base, kind: 'unpaid', at: g.deliverBy, rejected: g.state === 'rejected' }
+          : { ...base, kind: 'missed', at: g.deliverBy });
+      }
+    }
+    return out;
+  }
+
   // Simple record score of a worker before a moment: completed gigs, smoothed.
   #record(address, before) {
     let done = 0;
