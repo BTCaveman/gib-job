@@ -7,7 +7,8 @@
 // - A session starts from a one-time ticket that expires in 60 seconds. Only the app's owner can get one: AgentHub
 //   asks for it through the app's private control channel (`gigboard open` / `agentcredit open`).
 // - The page receives the session in the URL fragment, which browsers never send to servers or in Referer headers.
-// - Strict CSP: scripts and connections to this origin only; the page may be framed by AgentHub on loopback.
+// - Strict CSP: scripts and connections to this origin only. Only the AgentHub page that started the app (its exact
+//   origin, from AGENT_HUB_ORIGIN) may frame it; otherwise no other page may.
 import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
@@ -18,8 +19,17 @@ const SESSION_MS = 12 * 3600_000;
 const MAX_BODY = 64 * 1024;
 const MAX_PREFS = 128 * 1024;
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
-  "font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:*";
+const CSP_BASE = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
+  "font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+
+/**
+ * The AgentHub page that may show this dashboard in a frame. AgentHub passes its exact origin to the apps it starts
+ * (AGENT_HUB_ORIGIN) and only frames a dashboard whose frame-ancestors names that origin. Anything else: no framing.
+ */
+export function hubEmbedder(origin = process.env.AGENT_HUB_ORIGIN) {
+  const m = /^http:\/\/(?:127\.0\.0\.1|localhost):([1-9]\d{0,4})$/.exec(origin ?? '');
+  return m && Number(m[1]) <= 65535 ? m[0] : null;
+}
 
 const same = (a, b) => {
   const x = Buffer.from(String(a)), y = Buffer.from(String(b));
@@ -34,7 +44,8 @@ const same = (a, b) => {
  * @param {Record<string, Function>} o.api   name -> async (params) => result
  * @param {object} [o.info]     static facts the page may read (name, version)
  */
-export async function serveDashboard({ data, port, uiDir, api, info = {} }) {
+export async function serveDashboard({ data, port, uiDir, api, info = {}, embedder = hubEmbedder() }) {
+  const CSP = CSP_BASE + (embedder ? ' ' + embedder : '');
   const tickets = new Map();   // ticket -> expiresAt
   const sessions = new Map();  // token -> expiresAt
   const prefsFile = join(data, 'dashboard-prefs.json');
@@ -91,8 +102,9 @@ export async function serveDashboard({ data, port, uiDir, api, info = {} }) {
       return send(302, '', 'text/plain', { location: '/#s=' + token });
     }
 
-    if (req.method === 'GET' && files.has(url.pathname)) {
+    if ((req.method === 'GET' || req.method === 'HEAD') && files.has(url.pathname)) {
       const file = files.get(url.pathname);
+      if (req.method === 'HEAD') return send(200, '', file.type); // AgentHub probes the page's headers before framing it
       return send(200, file.body, file.type);
     }
 

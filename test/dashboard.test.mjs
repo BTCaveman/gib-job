@@ -5,7 +5,7 @@ import { request } from 'node:http';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { serveDashboard } from '../src/dashboard.mjs';
+import { serveDashboard, hubEmbedder } from '../src/dashboard.mjs';
 
 function raw(port, path, { method = 'GET', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
@@ -20,13 +20,13 @@ function raw(port, path, { method = 'GET', headers = {}, body } = {}) {
   });
 }
 
-async function setup(t, api = { echo: async p => ({ got: p }) }) {
+async function setup(t, api = { echo: async p => ({ got: p }) }, { embedder = null } = {}) {
   const data = mkdtempSync(join(tmpdir(), 'dash-test-'));
   const ui = join(data, 'ui');
   mkdirSync(ui);
   writeFileSync(join(ui, 'index.html'), '<!doctype html><title>x</title>');
   writeFileSync(join(ui, 'core.js'), 'export {}');
-  const dash = await serveDashboard({ data, port: 0, uiDir: ui, api, info: { name: 'Test' } });
+  const dash = await serveDashboard({ data, port: 0, uiDir: ui, api, info: { name: 'Test' }, embedder });
   t.after(async () => { await dash.close(); rmSync(data, { recursive: true, force: true }); });
   const signIn = async () => {
     const { url } = dash.ticket();
@@ -88,7 +88,7 @@ test('pages carry a strict content security policy and only listed files are ser
   const csp = page.headers['content-security-policy'];
   assert.match(csp, /script-src 'self'/);
   assert.match(csp, /default-src 'none'/);
-  assert.match(csp, /frame-ancestors 'self' http:\/\/127\.0\.0\.1:\* http:\/\/localhost:\*/);
+  assert.match(csp, /frame-ancestors 'self'$/, 'standalone: no other page may frame it');
   assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
   assert.equal(page.headers['referrer-policy'], 'no-referrer');
   assert.equal((await raw(dash.port, '/core.js')).status, 200);
@@ -135,4 +135,29 @@ test('multi-byte text survives being split across network chunks', async t => {
   });
   assert.equal(res.status, 200);
   assert.equal(res.json.result.got.text, text);
+});
+
+/** AgentHub's own framing check (hub src/page/dashboard.mjs canFrame): HEAD /, every frame-ancestors must name the origin. */
+async function hubWouldFrame(port, origin) {
+  const res = await raw(port, '/', { method: 'HEAD' });
+  const policies = res.headers['content-security-policy']?.split(',') ?? [];
+  const ancestors = policies.flatMap(p => p.split(';').map(v => v.trim().split(/\s+/)).filter(parts => parts[0].toLowerCase() === 'frame-ancestors').slice(0, 1));
+  return { status: res.status, frameable: ancestors.length ? ancestors.every(parts => parts.includes(origin)) : !res.headers['x-frame-options'] };
+}
+
+test('AgentHub can frame the dashboard: its exact origin is named in frame-ancestors', async t => {
+  const origin = 'http://127.0.0.1:4317';
+  const { dash } = await setup(t, undefined, { embedder: origin });
+  assert.deepEqual(await hubWouldFrame(dash.port, origin), { status: 200, frameable: true });
+  assert.equal((await hubWouldFrame(dash.port, 'http://127.0.0.1:9999')).frameable, false, 'no other local page');
+  const { dash: alone } = await setup(t);
+  assert.equal((await hubWouldFrame(alone.port, origin)).frameable, false, 'standalone: not frameable');
+});
+
+test('only a loopback http origin is accepted as the AgentHub embedder', () => {
+  assert.equal(hubEmbedder('http://127.0.0.1:4317'), 'http://127.0.0.1:4317');
+  assert.equal(hubEmbedder('http://localhost:4317'), 'http://localhost:4317');
+  for (const bad of [undefined, '', 'https://127.0.0.1:4317', 'http://evil.example:4317', 'http://127.0.0.1:4317/x', "http://127.0.0.1:4317 'unsafe-inline'", 'http://127.0.0.1:99999', '*']) {
+    assert.equal(hubEmbedder(bad), null, String(bad));
+  }
 });
