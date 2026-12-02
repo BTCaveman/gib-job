@@ -635,6 +635,7 @@ boot({
   openHint: 'gigboard open',
   searchHint: 'Search gigs, people or commands…',
   themes: [['system', 'Auto'], ['fresh', 'Fresh'], ['sunrise', 'Sunrise'], ['night', 'Night'], ['contrast', 'High contrast']],
+  darkThemes: ['night', 'contrast'],
   systemThemes: { light: 'fresh', dark: 'night' },
   accents: ['#4f46e5', '#6d28d9', '#2563eb', '#0e7490', '#047857', '#c2410c', '#be123c', '#334155'],
   design: 2,

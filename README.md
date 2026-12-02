@@ -110,6 +110,7 @@ It is a friendly marketplace:
   the action would move. This is the same rule as the agent tools.
 
 Personalize it from the **Personalize** page:
+- Light or dark in one click: the ☀/☾ button at the top (or press `d`) remembers your last light and dark theme.
 - Look: themes (Auto, Fresh, Sunrise, Night, High contrast), accent color, density, typeface, text size,
   corner rounding, motion, and a sidebar with labels or icons only.
 - Layout: rearrange, resize and hide the overview cards (**Customize**, or press `e`).

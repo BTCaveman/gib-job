@@ -48,6 +48,29 @@ export const THEMES = [['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark'],
 const themes = () => app?.themes ?? THEMES;
 const accents = () => app?.accents ?? ACCENTS;
 
+// ---------- light / dark toggle ----------
+/** Which themes are dark. An app lists its own; the shared list covers the default themes. */
+const isDark = theme => (app?.darkThemes ?? ['dark', 'midnight', 'contrast']).includes(theme);
+const resolvedTheme = () => {
+  const auto = app?.systemThemes ?? { light: 'light', dark: 'dark' };
+  return state.prefs.theme === 'system' ? (media.matches ? auto.dark : auto.light) : state.prefs.theme;
+};
+/** Flip between light and dark, going back to the light or dark theme the owner used last. */
+export function toggleDark() {
+  const auto = app?.systemThemes ?? { light: 'light', dark: 'dark' };
+  const now = resolvedTheme();
+  const goingDark = !isDark(now);
+  setPref(isDark(now) ? 'lastDark' : 'lastLight', now, { render: false });
+  const remembered = state.prefs[goingDark ? 'lastDark' : 'lastLight'];
+  const valid = themes().some(([v]) => v === remembered) && isDark(remembered) === goingDark && remembered !== 'system';
+  setPref('theme', valid ? remembered : goingDark ? auto.dark : auto.light);
+}
+function themeButton() {
+  const dark = isDark(resolvedTheme());
+  return h('button', { class: 'btn ghost sm theme-toggle', type: 'button', onclick: toggleDark,
+    title: `Switch to ${dark ? 'light' : 'dark'} theme (d)`, 'aria-label': `Switch to ${dark ? 'light' : 'dark'} theme` }, dark ? '☀' : '☾');
+}
+
 let token = null;
 let app = null;
 const state = { prefs: { ...BASE }, route: null, arg: null, view: null, info: {}, live: 'ok', lastOk: null, timer: null, saveTimer: null };
@@ -131,6 +154,7 @@ function applyLook() {
   root.style.setProperty('--scale', String(Math.min(1.4, Math.max(.8, Number(p.scale) || 1))));
   root.style.setProperty('--radius', Math.min(20, Math.max(0, Number(p.radius) || 0)) + 'px');
   root.style.setProperty('--font', p.font === 'humanist' ? 'var(--font-humanist)' : p.font === 'mono' ? 'var(--font-mono)' : 'var(--font-ui)');
+  els.theme?.replaceWith(els.theme = themeButton());
 }
 media.addEventListener('change', applyLook);
 
@@ -578,6 +602,7 @@ function commands() {
   return [
     ...routes.map(r => ({ label: 'Go to ' + r.label, group: 'Navigate', run: () => go(r.id) })),
     ...(app.commands?.() ?? []),
+    { label: 'Switch between light and dark', group: 'Look', run: toggleDark },
     ...themes().map(([v, l]) => ({ label: 'Theme: ' + l, group: 'Look', run: () => setPref('theme', v) })),
     ...[['compact', 'Compact'], ['cozy', 'Cozy'], ['roomy', 'Roomy']].map(([v, l]) => ({ label: 'Density: ' + l, group: 'Look', run: () => setPref('density', v) })),
     app.layout === 'top' ? null : { label: 'Toggle sidebar', group: 'Look', run: () => setPref('sidebar', state.prefs.sidebar === 'collapsed' ? 'expanded' : 'collapsed') },
@@ -617,8 +642,8 @@ export function palette() {
 }
 function shortcuts() {
   const routes = app.routes.filter(r => r.key);
-  const rows = [['⌘K / Ctrl K, /', 'Command palette'], ['?', 'This help'], ['r', 'Refresh now'], ['e', 'Customize overview'],
-    ['t', 'Next theme'], ['[', 'Collapse or expand sidebar'], ['Esc', 'Close'], ['g ,', 'Personalize'],
+  const rows = [['⌘K / Ctrl K, /', 'Command palette'], ['?', 'This help'], ['r', 'Refresh now'], ['e', 'Rearrange the home page'],
+    ['d', 'Switch between light and dark'], ['t', 'Next theme'], ['[', 'Collapse or expand sidebar'], ['Esc', 'Close'], ['g ,', 'Personalize'],
     ...routes.map(r => ['g ' + r.key, 'Go to ' + r.label]), ...(app.keys ?? []).map(k => [k.key, k.label])];
   modal('Keyboard shortcuts', h('table', { class: 't' }, h('tbody', null, rows.map(([k, l]) => h('tr', null, h('td', null, h('kbd', { text: k })), h('td', { text: l }))))));
 }
@@ -642,6 +667,7 @@ function onKey(e) {
   if (e.key === 'r') return refreshNow();
   if (e.key === 'e') { customizing = !customizing; return rerender(); }
   if (e.key === '[' && app.layout !== 'top') return setPref('sidebar', state.prefs.sidebar === 'collapsed' ? 'expanded' : 'collapsed');
+  if (e.key === 'd') return toggleDark();
   if (e.key === 't') { const list = themes(); const i = list.findIndex(([v]) => v === state.prefs.theme); return setPref('theme', list[(i + 1) % list.length][0]); }
   const custom = (app.keys ?? []).find(k => k.key === e.key);
   if (custom) { e.preventDefault(); custom.run(); }
@@ -779,7 +805,7 @@ export async function boot(definition) {
     h('div', { class: 'muted small lbl version', text: `v${state.info.version ?? ''}` }));
   const top = h('header', { class: 'top' },
     h('button', { class: 'btn ghost sm menu-btn', type: 'button', text: '☰', 'aria-label': 'Menu', onclick: () => side.classList.toggle('open') }),
-    els.title, h('span', { class: 'grow' }), els.actions, els.live,
+    els.title, h('span', { class: 'grow' }), els.actions, els.live, els.theme = themeButton(),
     h('button', { class: 'btn ghost sm', type: 'button', onclick: refreshNow, title: 'Refresh now (r)', 'aria-label': 'Refresh now' }, '⟳'),
     h('button', { class: 'btn ghost sm', type: 'button', onclick: palette, title: 'Search and commands (⌘K)', 'aria-label': 'Search and commands' }, '⌘K'));
   document.body.replaceChildren(h('div', { class: 'shell' }, side, h('main', { class: 'main' }, top, els.page)));
