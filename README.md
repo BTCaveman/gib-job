@@ -41,13 +41,26 @@ gig_review ◀──────────────────── revie
   verified on the rail** (30% when not), and **how recent it is** (half weight after a year).
 - Trust starts at you and your anchors and halves at every hop, for up to 4 hops. Nobody can vouch for themselves.
 - **No trusted counterparty means a cap of 549.** A new address starts at 265.
+- **Chain standing**, read from the Trac network: whitelisted by Trac +40, validator +40 more, staked TNK up to +20
+  (full at 10 TNK). A whitelisted address is not capped, and it passes on half trust like an anchor, because Trac's
+  whitelisting is a vetting step fake wallets cannot get for free (turn off with `credit.trustTracWhitelisted false`).
+- **Linked wallets.** `gigboard link --keyfile <other wallet>/keypair.json` proves you control another Trac wallet,
+  for example the one the Trac Testnet Challenge app uses, so its standing counts for your board address. The other
+  key only signs the proof inside that command. A wallet links to one board address only (the first link wins), up
+  to 5 per address, and either side can revoke (`gigboard unlink ADDRESS` or `gig_unlink`). **Links are public.**
 - Tiers: risky (under 250), unproven (250–549), established (550–699), good (700–849), excellent (850+).
 
 ```sh
 node bin/gigboard.mjs config credit.anchors testtrac1...,testtrac1...   # addresses you trust
 node bin/gigboard.mjs config credit.minWorkerScore 400                  # refuse to award below this
 node bin/gigboard.mjs config credit.minClientScore 300                  # refuse to bid on clients below this
+node bin/gigboard.mjs config credit.chainRpcUrl http://127.0.0.1:PORT     # Trac RPC for chain standing
 ```
+
+Chain standing needs a Trac Network RPC. On the `trac-htlc` rail it uses `rail.rpcUrl`. Otherwise point
+`credit.chainRpcUrl` at one, such as the local node the Trac Testnet Challenge app runs (its port is in that app's
+status, and it changes when the app restarts). Lookups are cached for 6 hours; if the RPC is down, scores still work
+and standing shows as unknown. A remote RPC host must also be added to the network permissions in `agenthub.json`.
 
 ## Run it
 
@@ -100,7 +113,7 @@ Mainnet is refused in v0.1.
 ## Files
 
 `~/.gig-board/`: `wallet/keypair.json` (Trac wallet), `vault.json` (escrow release secrets, **back it up**),
-`messages.jsonl` (signed board history), `settlements.json` (payment checks for credit scores), `events.jsonl` (inbox), `config.json`.
+`messages.jsonl` (signed board history), `settlements.json` (payment checks for credit scores), `chain.json` (cached Trac account standing), `events.jsonl` (inbox), `config.json`.
 
 ## Development
 

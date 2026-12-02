@@ -9,7 +9,9 @@ const tracAddress = fromMsb('trac-crypto-api').address;
 
 export const PROTOCOL = 'gig-board/v1';
 export const MAX_MESSAGE_BYTES = 8 * 1024;
-export const TYPES = ['gig', 'interest', 'bid', 'withdraw', 'award', 'deliver', 'accept', 'reject', 'review'];
+export const TYPES = ['gig', 'interest', 'bid', 'withdraw', 'award', 'deliver', 'accept', 'reject', 'review', 'link'];
+// A link says "the author also controls body.address". It carries a proof signed by that address's key,
+// so nobody can claim someone else's standing (for example a Trac-whitelisted validator wallet).
 // Self-declared: who will do the work. Unverifiable on an open network; shown as declared.
 export const ACTORS = ['agent', 'human', 'team'];
 
@@ -49,6 +51,20 @@ function publicKeyFromAddress(address) {
   return createPublicKey({ key: Buffer.concat([ED25519_SPKI, raw]), format: 'der', type: 'spki' });
 }
 
+const linkProofBytes = (primary, linked) => Buffer.from(`${PROTOCOL}/link\n${primary}\n${linked}`);
+
+/** Signed by the linked wallet: proves its owner agrees to be linked to `primary` (the Gig Board address). */
+export function signLinkProof(linkedWallet, primary) {
+  address(primary, 'primary');
+  return Buffer.from(linkedWallet.sign(linkProofBytes(primary, linkedWallet.address))).toString('hex');
+}
+
+export function verifyLinkProof(primary, linked, proof) {
+  try {
+    return edVerify(null, linkProofBytes(primary, linked), publicKeyFromAddress(linked), Buffer.from(proof, 'hex'));
+  } catch { return false; }
+}
+
 /** Sign a new message with a trac-wallet instance. */
 export function signMessage(wallet, type, body, at = Date.now()) {
   const message = { v: 1, type, author: wallet.address, at, body };
@@ -70,6 +86,9 @@ export function verifyMessage(input) {
     ok = edVerify(null, signingBytes(message), publicKeyFromAddress(message.author), Buffer.from(message.sig, 'hex'));
   } catch { ok = false; }
   if (!ok) throw new Error('Signature does not match the author.');
+  if (message.type === 'link' && !message.body.revoke && !verifyLinkProof(message.author, message.body.address, message.body.proof)) {
+    throw new Error('Link proof is not signed by the linked address.');
+  }
   message.id = messageId(message);
   if (input.id !== undefined && input.id !== message.id) throw new Error('Message id mismatch.');
   return message;
@@ -145,6 +164,14 @@ const BODY = {
     if (b.claimTx !== undefined) hex64(b.claimTx, 'claimTx');
   },
   reject(b) { only(b, ['gig', 'reason']); hex64(b.gig, 'gig'); str(b.reason, 'reason', 1000); },
+  link(b) {
+    only(b, ['address', 'proof', 'revoke']);
+    address(b.address, 'address');
+    if (b.revoke !== undefined) {
+      if (b.revoke !== true) throw new Error('revoke must be true when present.');
+      if (b.proof !== undefined) throw new Error('A revoke carries no proof.');
+    } else if (typeof b.proof !== 'string' || !/^[a-f0-9]{128}$/.test(b.proof)) throw new Error('proof must be a 128-hex signature.');
+  },
   review(b) {
     only(b, ['gig', 'rating', 'text']);
     hex64(b.gig, 'gig'); int(b.rating, 'rating', 1, 5); str(b.text, 'text', 500, { optional: true });
@@ -158,4 +185,5 @@ export function validateShape(message) {
   int(message.at, 'at', 0, 8.64e15);
   if (!message.body || typeof message.body !== 'object' || Array.isArray(message.body)) throw new Error('Missing body.');
   BODY[message.type](message.body);
+  if (message.type === 'link' && message.body.address === message.author) throw new Error('An address cannot link to itself.');
 }

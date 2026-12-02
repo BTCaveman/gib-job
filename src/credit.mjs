@@ -7,6 +7,9 @@
 //   - A gig counts fully only when its payment was verified on the settlement rail (claimed by the worker,
 //     for the gig, for the awarded amount). Unverified completions count a little.
 //   - An address with no trusted counterparty is capped at 549 ("unproven"), however good its record looks.
+//   - Chain standing, read from the Trac network: an address Trac has whitelisted (directly or through a wallet it
+//     proved it controls) gets a bonus, is not capped, and passes on half trust like an anchor, because Trac's
+//     whitelisting is a vetting step that fake wallets cannot get for free. Staked TNK adds a little.
 // Nobody can vouch for themselves: when scoring an address, trust that only flows through it is ignored.
 import { units } from './board.mjs';
 
@@ -21,6 +24,7 @@ const VOLUME_FULL_TNK = 100;
 const TENURE_FULL_DAYS = 180;
 const RATING_PRIOR = { value: 0.6, weight: 2 };
 export const UNCONNECTED_CAP = 549;
+export const STANDING = Object.freeze({ whitelisted: 40, validator: 40, stakeMax: 20, stakeFullTnk: 10, seedTrust: 0.5 });
 export const WEIGHTS = Object.freeze({ reliability: 0.35, quality: 0.15, volume: 0.15, tenure: 0.10, network: 0.25 });
 export const TIERS = Object.freeze([[850, 'excellent'], [700, 'good'], [550, 'established'], [250, 'unproven'], [0, 'risky']]);
 
@@ -31,11 +35,15 @@ export const tierOf = score => TIERS.find(([min]) => score >= min)[1];
  * @param options.anchors   addresses trusted by default (this node's own address and credit.anchors)
  * @param options.verified  gigId -> true when the payment was verified on the rail
  * @param options.now       time to evaluate missed deadlines and recency at
+ * @param options.seeds     address -> starting trust (0..1) for addresses vetted elsewhere (Trac whitelist)
+ * @param options.standing  address -> { whitelisted, validator, stakedTnk, via } or null when unknown
  */
 export class CreditModel {
-  constructor(board, { anchors = [], verified = () => false, now = Date.now() } = {}) {
+  constructor(board, { anchors = [], verified = () => false, now = Date.now(), seeds = new Map(), standing = () => null } = {}) {
     this.now = now;
     this.anchors = [...new Set(anchors)];
+    this.seeds = seeds;
+    this.standing = standing;
     this.outcomes = board.outcomes(now);
     this.byAddress = new Map(); // address -> outcomes involving it
     this.edges = new Map();     // from -> Map(to -> strongest vouch 0..1)
@@ -63,7 +71,8 @@ export class CreditModel {
 
   // Best-path trust from the anchors, never passing through `exclude`.
   #trustWithout(exclude) {
-    let trust = new Map(this.anchors.filter(a => a !== exclude).map(a => [a, 1]));
+    let trust = new Map([...this.seeds].filter(([a]) => a !== exclude));
+    for (const a of this.anchors) if (a !== exclude) trust.set(a, 1);
     for (let hop = 0; hop < MAX_HOPS; hop++) {
       const next = new Map(trust);
       let changed = false;
@@ -125,12 +134,16 @@ export class CreditModel {
       network: 1 - untrusted,
     };
     let score = Math.round(1000 * Object.entries(WEIGHTS).reduce((sum, [k, w]) => sum + w * factors[k], 0));
-    const capped = counts.trustedCounterparties === 0 && score > UNCONNECTED_CAP;
+    const standing = this.standing(address);
+    const bonus = standingBonus(standing);
+    const capped = counts.trustedCounterparties === 0 && !standing?.whitelisted && score > UNCONNECTED_CAP;
     if (capped) score = UNCONNECTED_CAP;
+    score = Math.min(1000, score + bonus);
     const result = {
       address, score, tier: tierOf(score), capped, isAnchor: this.anchors.includes(address),
       factors: Object.fromEntries(Object.entries(factors).map(([k, v]) => [k, round(v)])), weights: WEIGHTS, counts,
-      reasons: reasons(counts, factors, capped, this.anchors.includes(address)),
+      standing: standing ? { ...standing, bonus } : { unknown: true, bonus: 0 },
+      reasons: [...reasons(counts, factors, capped, this.anchors.includes(address)), ...standingReasons(standing, bonus)],
     };
     this.cache.set(address, result);
     return result;
@@ -141,6 +154,21 @@ export class CreditModel {
     const { score, tier, capped } = this.score(address);
     return { score, tier, capped };
   }
+}
+
+function standingBonus(s) {
+  if (!s) return 0;
+  const stake = Math.min(1, Math.log1p(Math.max(0, s.stakedTnk ?? 0)) / Math.log1p(STANDING.stakeFullTnk));
+  return Math.round((s.whitelisted ? STANDING.whitelisted : 0) + (s.validator ? STANDING.validator : 0) + STANDING.stakeMax * stake);
+}
+
+function standingReasons(s, bonus) {
+  if (!s) return ['Chain standing unknown: no Trac network data for this address yet (set credit.chainRpcUrl).'];
+  const via = s.via ? ` (through linked wallet ${s.via.slice(0, 14)}…)` : '';
+  if (s.validator) return [`Trac validator${via}: +${bonus} points, and trusted as a vetted identity.`];
+  if (s.whitelisted) return [`Whitelisted by Trac${via}: +${bonus} points, and trusted as a vetted identity.`];
+  if (bonus) return [`Has ${s.stakedTnk} TNK staked on Trac${via}: +${bonus} points.`];
+  return ['Not whitelisted on the Trac network and nothing staked.'];
 }
 
 const ratingFactor = rating => (rating === null || rating === undefined ? 0.8 : rating / 5);

@@ -52,7 +52,7 @@ async function hire(w, client, worker, { price = '2', until = 'reviewed', rating
 
 test('a new address starts at 265, unproven, with an explanation', async t => {
   const w = await world(t, ['me', 'stranger']);
-  const c = w.nodes.me.credit({ address: w.nodes.stranger.address });
+  const c = (await w.nodes.me.credit({ address: w.nodes.stranger.address }));
   assert.equal(c.score, 265);
   assert.equal(c.tier, 'unproven');
   assert.equal(c.capped, false);
@@ -67,7 +67,7 @@ test('a ring of wallets paying each other cannot leave "unproven" in an outsider
   }
   await w.nodes.viewer.verifySettlements({ limit: 100 });
   for (const s of ring) {
-    const c = w.nodes.viewer.credit({ address: s.address });
+    const c = (await w.nodes.viewer.credit({ address: s.address }));
     assert.equal(c.counts.verified, 6, 'payments are real and verified');
     assert.ok(c.score < 550, `ring member scored ${c.score}`);
     assert.equal(c.tier, 'unproven');
@@ -100,11 +100,11 @@ test('real dealings with you lift a worker out of unproven, and trust reaching a
   await hire(w, a, s1);                       // one real gig links the ring to a
   for (let i = 0; i < 4; i++) { await hire(w, s1, s2); await hire(w, s2, s1); }
   await viewer.verifySettlements({ limit: 100 });
-  const ca = viewer.credit({ address: a.address });
+  const ca = (await viewer.credit({ address: a.address }));
   assert.ok(ca.score >= 550, `a scored ${ca.score}`);
   assert.equal(ca.tier, 'established');
-  const cs1 = viewer.credit({ address: s1.address });
-  const cs2 = viewer.credit({ address: s2.address });
+  const cs1 = (await viewer.credit({ address: s1.address }));
+  const cs2 = (await viewer.credit({ address: s2.address }));
   assert.equal(cs1.capped, false, 's1 has a trusted counterparty (a)');
   assert.ok(cs1.factors.network < ca.factors.network);
   assert.ok(cs2.factors.network < cs1.factors.network, 'trust halves at each hop');
@@ -115,36 +115,36 @@ test('nobody can vouch for themselves: your own score needs trust from others', 
   const w = await world(t, ['me', 'b', 'c']);
   await hire(w, w.nodes.me, w.nodes.b);
   await w.nodes.me.verifySettlements();
-  const mine = w.nodes.me.credit();
+  const mine = (await w.nodes.me.credit());
   assert.equal(mine.you, true);
   assert.equal(mine.factors.network, 0, 'trust that only flows from me back to me does not count');
   // Trusting c as an anchor does not help until c has dealt with me or my counterparties.
   w.nodes.me.config.credit = { ...w.nodes.me.config.credit, anchors: [w.nodes.c.address] };
-  assert.equal(w.nodes.me.credit().factors.network, 0);
+  assert.equal((await w.nodes.me.credit()).factors.network, 0);
   await hire(w, w.nodes.c, w.nodes.b);
   await w.nodes.me.verifySettlements();
-  assert.ok(w.nodes.me.credit().factors.network > 0, 'me <- b <- c (anchor)');
+  assert.ok((await w.nodes.me.credit()).factors.network > 0, 'me <- b <- c (anchor)');
 });
 
 test('anchors from config: choosing to trust an address connects its counterparties', async t => {
   const w = await world(t, ['viewer', 's1', 's2']);
   await hire(w, w.nodes.s1, w.nodes.s2);
   await w.nodes.viewer.verifySettlements();
-  assert.equal(w.nodes.viewer.credit({ address: w.nodes.s2.address }).factors.network, 0);
+  assert.equal((await w.nodes.viewer.credit({ address: w.nodes.s2.address })).factors.network, 0);
   w.nodes.viewer.config.credit = { ...w.nodes.viewer.config.credit, anchors: [w.nodes.s1.address, 'not-an-address'] };
-  const c = w.nodes.viewer.credit({ address: w.nodes.s2.address });
+  const c = (await w.nodes.viewer.credit({ address: w.nodes.s2.address }));
   assert.ok(c.factors.network > 0);
-  assert.equal(w.nodes.viewer.credit({ address: w.nodes.s1.address }).isAnchor, true);
+  assert.equal((await w.nodes.viewer.credit({ address: w.nodes.s1.address })).isAnchor, true);
 });
 
 test('unverified payments count much less than verified ones', async t => {
   const w = await world(t, ['viewer', 'a']);
   for (let i = 0; i < 3; i++) await hire(w, w.nodes.viewer, w.nodes.a, { price: '30' });
-  const before = w.nodes.viewer.credit({ address: w.nodes.a.address });
+  const before = (await w.nodes.viewer.credit({ address: w.nodes.a.address }));
   assert.equal(before.counts.verified, 0);
   assert.ok(before.reasons.some(r => /Unverified completions/.test(r)));
   await w.nodes.viewer.verifySettlements();
-  const after = w.nodes.viewer.credit({ address: w.nodes.a.address });
+  const after = (await w.nodes.viewer.credit({ address: w.nodes.a.address }));
   assert.equal(after.counts.verified, 3);
   assert.ok(after.score > before.score + 50, `${before.score} -> ${after.score}`);
 });
@@ -182,11 +182,11 @@ test('a missed deadline makes a worker risky; the client is not blamed', async t
   const w = await world(t, ['client', 'worker']);
   await hire(w, w.nodes.client, w.nodes.worker, { until: 'awarded', deliverByHours: 1 });
   const later = Date.now() + 3 * DAY;
-  const worker = w.nodes.client.credit({ address: w.nodes.worker.address, now: later });
+  const worker = (await w.nodes.client.credit({ address: w.nodes.worker.address, now: later }));
   assert.equal(worker.counts.missed, 1);
   assert.equal(worker.tier, 'risky');
   assert.ok(worker.reasons.some(r => /Missed 1 delivery deadline/.test(r)));
-  const client = w.nodes.worker.credit({ address: w.nodes.client.address, now: later });
+  const client = (await w.nodes.worker.credit({ address: w.nodes.client.address, now: later }));
   assert.equal(client.counts.missed + client.counts.unpaid, 0);
   assert.equal(client.score, 265);
 });
@@ -199,12 +199,12 @@ test('a client who leaves delivered work unpaid is marked down; a disputed (reje
   c2.reject({ gig: disputed, reason: 'not what I asked for' });
   w.sync();
   const later = Date.now() + 3 * DAY;
-  const silent = worker.credit({ address: c1.address, now: later });
-  const rejecting = worker.credit({ address: c2.address, now: later });
+  const silent = (await worker.credit({ address: c1.address, now: later }));
+  const rejecting = (await worker.credit({ address: c2.address, now: later }));
   assert.equal(silent.counts.unpaid, 1);
   assert.equal(silent.tier, 'risky');
   assert.ok(rejecting.score > silent.score && rejecting.score < 265);
-  assert.equal(worker.credit({ address: worker.address, now: later }).counts.missed, 0, 'the worker delivered');
+  assert.equal((await worker.credit({ address: worker.address, now: later })).counts.missed, 0, 'the worker delivered');
 });
 
 test('minimum scores: clients can refuse low-credit workers, workers can skip low-credit clients', async t => {

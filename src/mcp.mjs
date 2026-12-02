@@ -23,8 +23,10 @@ export const TOOLS = [
     { since: { type: 'integer' }, limit: { type: 'integer' } }, [], read],
   ['gig_reputation', 'reputation', 'Reputation of a Trac address (default: you) as worker and as client, from completed gigs and reviews on the board.',
     { address: string }, [], read],
-  ['gig_credit', 'credit', 'Credit score 0-1000 of a Trac address (default: you), seen from your node: reliability, ratings, verified paid volume, age, and trust from you and your anchors. Returns tier, factors and reasons. A guide, not a guarantee.',
+  ['gig_credit', 'credit', 'Credit score 0-1000 of a Trac address (default: you), seen from your node: reliability, ratings, verified paid volume, age, trust from you and your anchors, and Trac chain standing (whitelisted, validator, stake; also through linked wallets). Returns tier, factors, standing and reasons. A guide, not a guarantee.',
     { address: string }, [], read],
+  ['gig_unlink', 'unlink', 'Remove a wallet you linked to your board address with `gigboard link`. Linking itself is done in the terminal because it needs the other wallet\'s key file.',
+    { address: string }, ['address']],
   ['gig_post', 'post', 'Post a gig. Costs nothing; payment is locked only when you award a bid.', {
     title: { type: 'string', maxLength: 120 }, brief: { type: 'string', maxLength: 4000, description: 'What to do, acceptance criteria, how to deliver.' },
     budget: amount, tags: { type: 'array', items: { type: 'string', pattern: '^[a-z0-9-]{1,24}$' }, maxItems: 8 },

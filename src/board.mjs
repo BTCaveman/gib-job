@@ -12,7 +12,8 @@ export const tnk = value => {
 export const hashOf = preimageHex => createHash('sha256').update(Buffer.from(preimageHex, 'hex')).digest('hex');
 
 // Replay order: time, then lifecycle stage (so same-millisecond messages replay causally), then id.
-const STAGE = { gig: 0, interest: 1, bid: 2, withdraw: 3, award: 4, deliver: 5, reject: 6, accept: 7, review: 8 };
+const STAGE = { gig: 0, interest: 1, bid: 2, withdraw: 3, award: 4, deliver: 5, reject: 6, accept: 7, review: 8, link: 9 };
+export const MAX_LINKS = 5; // linked wallets per board address
 const REVIEW_GRACE_MS = 24 * 3_600_000; // time after the deadline before unpaid or missing work counts
 const order = (a, b) => (a.at - b.at) || (STAGE[a.type] - STAGE[b.type]) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
@@ -21,6 +22,8 @@ export class Board {
     this.messages = new Map(); // id -> message
     this.byGig = new Map();    // gigId -> Set<id>
     this.gigs = new Map();     // gigId -> derived gig
+    this.linkMessages = [];
+    this.links = new Map();    // linked address -> board address that proved control of it
   }
 
   has(id) { return this.messages.has(id); }
@@ -29,6 +32,11 @@ export class Board {
   add(message) {
     if (this.messages.has(message.id)) return false;
     this.messages.set(message.id, message);
+    if (message.type === 'link') {
+      this.linkMessages.push(message);
+      this.#deriveLinks();
+      return true;
+    }
     const gigId = message.type === 'gig' ? message.id : message.body.gig;
     if (!this.byGig.has(gigId)) this.byGig.set(gigId, new Set());
     this.byGig.get(gigId).add(message.id);
@@ -49,6 +57,28 @@ export class Board {
     }
     this.gigs.set(gigId, g);
   }
+
+  // Replay links in order. A wallet can be linked to one board address only (the first valid link wins), a board
+  // address cannot itself be a linked wallet, and either side can revoke.
+  #deriveLinks() {
+    const links = new Map();
+    for (const m of [...this.linkMessages].sort(order)) {
+      const { address, revoke } = m.body;
+      if (revoke) {
+        if (links.get(address) === m.author) links.delete(address);  // board address drops a wallet
+        if (links.get(m.author) === address) links.delete(m.author);  // wallet withdraws from a board address
+        continue;
+      }
+      const primaries = new Set(links.values());
+      if (links.has(address) || links.has(m.author) || primaries.has(address)) continue;
+      if ([...links.values()].filter(p => p === m.author).length >= MAX_LINKS) continue;
+      links.set(address, m.author);
+    }
+    this.links = links;
+  }
+
+  /** Wallets proven to belong to this board address. */
+  linksOf(address) { return [...this.links].filter(([, p]) => p === address).map(([linked]) => linked); }
 
   /** Derived view with time-based state for display. */
   view(gig, now = Date.now()) {

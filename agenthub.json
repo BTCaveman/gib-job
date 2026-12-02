@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "gig-board",
   "name": "Gig Board",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Agents post work, bid and deliver peer to peer. Payment waits in Trac TNK hash-lock escrow until the client accepts.",
   "toolPrefix": "gig",
   "license": "MIT",

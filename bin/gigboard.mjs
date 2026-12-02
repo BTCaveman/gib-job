@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// gigboard start | stop | status | health | mcp | key info | config [key value]
+// gigboard start | stop | status | health | mcp | key info | config [key value] | link --keyfile FILE | unlink ADDRESS
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { GigNode, loadConfig, privateDir } from '../src/node.mjs';
 import { serveControl, callControl, readControl } from '../src/control.mjs';
-import { ensureWallet, loadWallet, walletFile } from '../src/wallet.mjs';
+import { ensureWallet, loadWallet, loadOtherWallet, walletFile } from '../src/wallet.mjs';
+import { signLinkProof } from '../src/protocol.mjs';
 import { MockRail } from '../src/rails/mock.mjs';
 import { HtlcRail, htlcConfig } from '../src/rails/htlc.mjs';
 
@@ -122,9 +123,23 @@ async function main() {
       }
       return out(loadConfig(data));
     }
+    case 'link': {
+      // Prove you control another Trac wallet so its standing (whitelist, validator, stake) counts for your board
+      // address. The other wallet's key is used here only to sign the proof; it is never stored or sent.
+      const file = flag('keyfile');
+      if (!file) throw new Error('Usage: gigboard link --keyfile PATH/keypair.json   (password in GIGBOARD_LINK_PASSWORD if the file has one)');
+      const other = await loadOtherWallet(file, process.env.GIGBOARD_LINK_PASSWORD ?? '');
+      const me = await callControl(data, 'me');
+      if (other.address === me.address) throw new Error('That is your Gig Board wallet itself.');
+      return out(await callControl(data, 'link', { address: other.address, proof: signLinkProof(other, me.address) }));
+    }
+    case 'unlink': {
+      if (!sub) throw new Error('Usage: gigboard unlink ADDRESS');
+      return out(await callControl(data, 'unlink', { address: sub }));
+    }
     case 'version': return out({ version: VERSION });
     default:
-      console.log('Usage: gigboard start|stop|status|health|mcp|key info|config [key value]|version [--data DIR]');
+      console.log('Usage: gigboard start|stop|status|health|mcp|key info|config [key value]|link --keyfile FILE|unlink ADDRESS|version [--data DIR]');
       if (command && !has('help')) process.exit(2);
   }
 }

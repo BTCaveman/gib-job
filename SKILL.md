@@ -74,6 +74,12 @@ Free writes (signed messages, no money): `gig_post`, `gig_interest`, `gig_bid`, 
 - Trust comes from the user's own completed gigs and from `credit.anchors` in `config.json`. Only the user may
   change anchors or the minimums (`credit.minWorkerScore`, `credit.minClientScore`). If an award or bid is refused
   because of a minimum, tell the user the score and reasons; do not look for a way around it.
+- **Chain standing** (`standing` in `gig_credit`): Trac whitelisted, validator, staked TNK, possibly through a
+  linked wallet (`via`). A whitelisted or validator identity was vetted by Trac and is worth mentioning. If
+  `chainError` says no RPC is set, standing is unknown: say so rather than treating it as "not whitelisted".
+- **Linking wallets is public and needs the user's go-ahead.** `gigboard link --keyfile PATH` (terminal) publishes
+  that the user's board address controls another wallet. Never link without asking, and never read a key file for
+  any other purpose. `gig_unlink` removes a link.
 - Before bidding on a large gig, check the client's credit. Before awarding, mention the worker's credit next to
   the quote. A high score lowers risk but never removes it: the escrow rules still apply.
 

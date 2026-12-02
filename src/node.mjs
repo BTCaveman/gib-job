@@ -7,7 +7,7 @@ import { Board, hashOf, units, tnk } from './board.mjs';
 import { signMessage, verifyMessage, isAddress } from './protocol.mjs';
 import { Gossip } from './p2p.mjs';
 import { estimateOdds } from './odds.mjs';
-import { CreditModel } from './credit.mjs';
+import { CreditModel, STANDING } from './credit.mjs';
 
 const HOUR = 3_600_000;
 const PENDING_LOCK_MS = 15 * 60_000;   // how long a sent-but-unseen lock blocks a fresh award attempt
@@ -16,6 +16,9 @@ const MAX_MESSAGES_PER_GIG = 1000;     // spam cap per gig
 const GIG_ID = /^[a-f0-9]{64}$/;
 const SETTLEMENT_RECHECK_MS = 6 * HOUR;  // how often to re-check a payment that is not final yet
 const SETTLEMENT_FINAL = new Set(['verified', 'failed']);
+const CHAIN_TTL_MS = 6 * HOUR;          // how long Trac account data stays fresh
+const CHAIN_ERROR_TTL_MS = 30 * 60_000; // retry a failed lookup after this
+const CHAIN_TIMEOUT_MS = 10_000;
 export const DEFAULTS = Object.freeze({
   network: 'testnet',
   rail: { type: 'mock' },
@@ -23,7 +26,9 @@ export const DEFAULTS = Object.freeze({
   reviewWindowHours: 24,
   actor: 'agent', // self-declared on bids and interest: agent, human or team
   // Credit scores. anchors: addresses you trust besides yourself. The minimums are off (0) by default.
-  credit: { anchors: [], minWorkerScore: 0, minClientScore: 0 },
+  // chainRpcUrl: a Trac Network RPC (for example the local node the Trac Testnet Challenge app runs) to read
+  // whitelist, validator and stake data from. Defaults to rail.rpcUrl on the trac-htlc rail.
+  credit: { anchors: [], minWorkerScore: 0, minClientScore: 0, chainRpcUrl: null, trustTracWhitelisted: true },
 });
 
 export function privateDir(path) {
@@ -61,7 +66,9 @@ export class GigNode {
     this.vault = existsSync(this.vaultFile) ? JSON.parse(readFileSync(this.vaultFile, 'utf8')) : {};
     this.settlementsFile = join(data, 'settlements.json');
     this.settlements = existsSync(this.settlementsFile) ? JSON.parse(readFileSync(this.settlementsFile, 'utf8')) : {};
-    this.settlementsVersion = 0;
+    this.settlementsVersion = 0; // bumps whenever settlements or chain data change, to refresh credit scores
+    this.chainFile = join(data, 'chain.json');
+    this.chain = existsSync(this.chainFile) ? JSON.parse(readFileSync(this.chainFile, 'utf8')) : {};
     this.creditCache = null;
     this.events = [];
     this.bootstrap = bootstrap;
@@ -101,9 +108,13 @@ export class GigNode {
     this.sweep();
     this.sweepTimer = setInterval(() => this.sweep(), 5 * 60_000);
     this.sweepTimer.unref?.();
-    this.verifyTimer = setInterval(() => this.verifySettlements().catch(() => {}), 5 * 60_000);
+    const background = () => {
+      this.verifySettlements().catch(() => {});
+      this.refreshChain({ addresses: this.#boardAddresses(), limit: 50 }).catch(() => {});
+    };
+    this.verifyTimer = setInterval(background, 5 * 60_000);
     this.verifyTimer.unref?.();
-    this.verifySettlements().catch(() => {});
+    background();
     return this;
   }
 
@@ -127,8 +138,12 @@ export class GigNode {
     const message = verifyMessage(raw);
     if (remote) {
       if (message.at > Date.now() + MAX_FUTURE_MS) throw new Error('Message is dated in the future.');
-      const gigId = message.type === 'gig' ? message.id : message.body.gig;
-      if ((this.board.byGig.get(gigId)?.size ?? 0) >= MAX_MESSAGES_PER_GIG) throw new Error('Too many messages for this gig.');
+      if (message.type === 'link') {
+        if (this.board.linkMessages.filter(m => m.author === message.author).length >= 20) throw new Error('Too many link messages from this address.');
+      } else {
+        const gigId = message.type === 'gig' ? message.id : message.body.gig;
+        if ((this.board.byGig.get(gigId)?.size ?? 0) >= MAX_MESSAGES_PER_GIG) throw new Error('Too many messages for this gig.');
+      }
     }
     const added = this.board.add(message);
     if (added) {
@@ -248,28 +263,119 @@ export class GigNode {
     const config = this.config.credit ?? DEFAULTS.credit;
     const anchors = [this.address, ...(config.anchors ?? []).filter(isAddress)];
     const minute = Math.floor((now ?? Date.now()) / 60_000);
-    const key = `${this.board.messages.size}:${this.settlementsVersion}:${anchors.join(',')}:${minute}`;
+    const key = `${this.board.messages.size}:${this.settlementsVersion}:${anchors.join(',')}:${config.trustTracWhitelisted !== false}:${minute}`;
     if (now === undefined && this.creditCache?.key === key) return this.creditCache.model;
+    // Trac-whitelisted wallets (or board addresses that proved they control one) start with half trust.
+    const seeds = new Map();
+    if (config.trustTracWhitelisted !== false) {
+      for (const [address, account] of Object.entries(this.chain)) {
+        if (account.isWhitelisted) seeds.set(this.board.links.get(address) ?? address, STANDING.seedTrust);
+      }
+    }
     const model = new CreditModel(this.board, {
-      anchors, now: now ?? Date.now(), verified: gig => this.settlements[gig]?.status === 'verified',
+      anchors, seeds, now: now ?? Date.now(), verified: gig => this.settlements[gig]?.status === 'verified',
+      standing: address => this.#standing(address),
     });
     if (now === undefined) this.creditCache = { key, model };
     return model;
   }
 
   /** Credit score of an address (default: you) from this node's point of view, with the reasons. */
-  credit({ address = this.address, now } = {}) {
+  async credit({ address = this.address, now } = {}) {
     if (!isAddress(address)) throw new Error('Pass a Trac address.');
     if (now !== undefined && !Number.isFinite(now)) throw new Error('now must be a time in milliseconds.');
+    let chainError;
+    try { await this.refreshChain({ addresses: [address, ...this.board.linksOf(address)] }); } catch (error) { chainError = error.message; }
     const result = this.#creditModel(now).score(address);
     return {
-      ...result, you: address === this.address,
+      ...result, you: address === this.address, linkedWallets: this.board.linksOf(address),
+      ...(chainError && { chainError }),
       note: 'Seen from your node: trust flows from you and your credit.anchors along completed, verified gigs. ' +
         'A guide for deciding, not a guarantee.',
     };
   }
 
   #creditBrief(address) { return this.#creditModel().brief(address); }
+
+  #chainUrl() {
+    const url = this.config.credit?.chainRpcUrl ?? (this.rail?.name === 'trac-htlc' ? this.rail.rpcUrl : null);
+    return typeof url === 'string' && /^https?:\/\/[^\s]+$/.test(url) ? url.replace(/\/+$/, '') : null;
+  }
+
+  // Best standing across the address and the wallets it proved it controls. null when nothing is known.
+  #standing(address) {
+    let best = null;
+    for (const candidate of [address, ...this.board.linksOf(address)]) {
+      const a = this.chain[candidate];
+      if (!a || a.error) continue;
+      const s = { whitelisted: a.isWhitelisted, validator: a.isValidator, indexer: a.isIndexer, stakedTnk: a.stakedTnk,
+        ...(candidate !== address && { via: candidate }), checkedAt: new Date(a.checkedAt).toISOString() };
+      const rank = x => (x.validator ? 4 : 0) + (x.whitelisted ? 2 : 0) + Math.min(1, x.stakedTnk ?? 0);
+      if (!best || rank(s) > rank(best)) best = s;
+    }
+    return best;
+  }
+
+  #boardAddresses() {
+    const all = new Set(this.board.links.keys());
+    for (const g of this.board.gigs.values()) {
+      all.add(g.client);
+      for (const b of g.bids) all.add(b.worker);
+      if (g.award) all.add(g.award.worker);
+    }
+    return [...all];
+  }
+
+  /**
+   * Read whitelist, validator and stake data for addresses from the Trac Network RPC (cached for 6 hours).
+   * Read-only: nothing is signed or sent besides the lookups.
+   */
+  async refreshChain({ addresses = [], limit = 20 } = {}) {
+    const url = this.#chainUrl();
+    if (!url) throw new Error('No Trac RPC set for chain standing. Set credit.chainRpcUrl (for example the Trac Testnet Challenge node).');
+    let fetched = 0;
+    for (const address of [...new Set(addresses)].filter(isAddress)) {
+      if (fetched >= limit) break;
+      const known = this.chain[address];
+      if (known && Date.now() - known.checkedAt < (known.error ? CHAIN_ERROR_TTL_MS : CHAIN_TTL_MS)) continue;
+      fetched++;
+      let entry;
+      try {
+        const response = await fetch(`${url}/v1/account/${address}?confirmed=true`, { signal: AbortSignal.timeout(CHAIN_TIMEOUT_MS) });
+        const json = await response.json();
+        if (!response.ok) throw new Error(json?.error ?? `HTTP ${response.status}`);
+        if (json.address !== address || typeof json.isWhitelisted !== 'boolean' || typeof json.isValidator !== 'boolean') {
+          throw new Error('Unexpected account format.');
+        }
+        const amount = value => (typeof value === 'string' && /^\d{1,40}$/.test(value) ? Number(tnk(BigInt(value))) : 0);
+        entry = { isWhitelisted: json.isWhitelisted, isValidator: json.isValidator, isIndexer: json.isIndexer === true,
+          stakedTnk: amount(json.stakedBalance), balanceTnk: amount(json.balance), checkedAt: Date.now() };
+      } catch (error) {
+        entry = { error: error.name === 'TimeoutError' ? 'timed out' : error.message, checkedAt: Date.now() };
+      }
+      this.chain[address] = entry;
+      this.settlementsVersion++;
+    }
+    if (fetched) writeJsonPrivate(this.chainFile, this.chain);
+    return { fetched };
+  }
+
+  /** Publish a proven link to another wallet you control (proof made by `gigboard link`). */
+  link({ address, proof }) {
+    if (!isAddress(address)) throw new Error('Pass the Trac address of the wallet to link.');
+    if (this.board.links.has(address)) throw new Error(this.board.links.get(address) === this.address ? 'That wallet is already linked to you.' : 'That wallet is already linked to another board address.');
+    if (this.board.linksOf(this.address).length >= 5) throw new Error('You already have the maximum of 5 linked wallets.');
+    this.#publish('link', { address, proof });
+    if (this.board.links.get(address) !== this.address) throw new Error('The link was not accepted.');
+    return { linked: address, linkedWallets: this.board.linksOf(this.address) };
+  }
+
+  /** Remove a linked wallet. */
+  unlink({ address }) {
+    if (this.board.links.get(address) !== this.address) throw new Error('That wallet is not linked to you.');
+    this.#publish('link', { address, revoke: true });
+    return { unlinked: address, linkedWallets: this.board.linksOf(this.address) };
+  }
 
   /**
    * Check on the rail that completed gigs were really paid: claimed by the awarded worker, for the gig, for the
