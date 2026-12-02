@@ -44,6 +44,9 @@ const BASE = {
 };
 export const ACCENTS = ['#5b6cff', '#7c3aed', '#db2777', '#e11d48', '#ea580c', '#d97706', '#16a34a', '#0d9488', '#0891b2', '#2563eb', '#475569'];
 export const THEMES = [['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark'], ['midnight', 'Midnight'], ['paper', 'Paper'], ['contrast', 'High contrast']];
+/** The app's own theme list and accent swatches, when it defines them. */
+const themes = () => app?.themes ?? THEMES;
+const accents = () => app?.accents ?? ACCENTS;
 
 let token = null;
 let app = null;
@@ -103,21 +106,26 @@ export function setPref(path, value, { render = true } = {}) {
 }
 export const getPref = (path, fallback) => path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), state.prefs) ?? fallback;
 
-function contrastInk(hex) {
+/** Black or white text on the accent color, whichever has the higher WCAG contrast ratio. */
+export function contrastInk(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex ?? '');
   if (!m) return '#fff';
   const n = parseInt(m[1], 16);
   const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(c => { c /= 255; return c <= .03928 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.45 ? '#111' : '#fff';
+  const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return (1.05 / (l + .05)) >= ((l + .05) / (0.0113 + .05)) ? '#fff' : '#111';
 }
 function applyLook() {
   const p = state.prefs, root = document.documentElement;
-  const theme = p.theme === 'system' ? (media.matches ? 'dark' : 'light') : p.theme;
+  const auto = app?.systemThemes ?? { light: 'light', dark: 'dark' };
+  const theme = p.theme === 'system' ? (media.matches ? auto.dark : auto.light) : p.theme;
   root.dataset.theme = theme;
+  if (app?.id) root.dataset.app = app.id;
+  root.dataset.layout = app?.layout ?? 'side';
   root.dataset.density = p.density;
   root.dataset.sidebar = p.sidebar;
   root.dataset.motion = p.motion === 'reduce' || (p.motion === 'auto' && matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'reduce' : 'full';
-  const accent = /^#[0-9a-f]{6}$/i.test(p.accent) ? p.accent : BASE.accent;
+  const accent = /^#[0-9a-f]{6}$/i.test(p.accent) ? p.accent : (app?.defaults?.accent ?? BASE.accent);
   root.style.setProperty('--accent', accent);
   root.style.setProperty('--accent-ink', contrastInk(accent));
   root.style.setProperty('--scale', String(Math.min(1.4, Math.max(.8, Number(p.scale) || 1))));
@@ -428,6 +436,7 @@ function columnMenu(anchor, id, columns, order, saved) {
 
 // ---------- widget layouts ----------
 const SIZES = [3, 4, 6, 8, 12];
+const SIZE_NAMES = { 3: 'S', 4: 'M', 6: 'L', 8: 'XL', 12: 'Full' };
 let customizing = false;
 /**
  * Overview cards the user can reorder (drag, or arrows), resize and hide. prefs.layouts[id] = [{id, size, hidden}].
@@ -448,7 +457,7 @@ export function widgets(container, layoutId, defs) {
     const tools = h('span', { class: 'wtools' },
       btn('←', () => { if (index > 0) { const l = [...merged]; [l[index - 1], l[index]] = [l[index], l[index - 1]]; save(l); } }, { kind: 'ghost sm', title: 'Move earlier' }),
       btn('→', () => { if (index < merged.length - 1) { const l = [...merged]; [l[index + 1], l[index]] = [l[index], l[index + 1]]; save(l); } }, { kind: 'ghost sm', title: 'Move later' }),
-      btn(`${size}/12`, () => save(merged.map(m => (m.id === item.id ? { ...m, size: SIZES[(SIZES.indexOf(size) + 1) % SIZES.length] } : m))), { kind: 'ghost sm', title: 'Change width' }),
+      btn(`Size: ${SIZE_NAMES[size]}`, () => save(merged.map(m => (m.id === item.id ? { ...m, size: SIZES[(SIZES.indexOf(size) + 1) % SIZES.length] } : m))), { kind: 'ghost sm', title: 'Change the card width' }),
       btn(item.hidden ? 'Show' : 'Hide', () => save(merged.map(m => (m.id === item.id ? { ...m, hidden: !m.hidden } : m))), { kind: 'ghost sm' }));
     const el = card(def.title, body, { actions: [def.actions?.() ?? null, tools], cls: `span-${size}${item.hidden ? ' off' : ''}`, flush: def.flush });
     el.dataset.widget = item.id;
@@ -474,8 +483,9 @@ export function widgets(container, layoutId, defs) {
 }
 export function customizeButton(layoutId) {
   return h('span', { class: 'toolbar' },
-    customizing ? btn('Reset layout', () => setPref('layouts.' + layoutId, undefined), { kind: 'sm' }) : null,
-    btn(customizing ? 'Done' : 'Customize', () => { customizing = !customizing; rerender(); }, { kind: customizing ? 'primary sm' : 'sm', key: 'e' }));
+    customizing ? h('span', { class: 'muted small', text: 'Drag cards, or use the arrows, size and hide buttons.' }) : null,
+    customizing ? btn('Reset to default', () => setPref('layouts.' + layoutId, undefined), { kind: 'sm' }) : null,
+    btn(customizing ? 'Done' : 'Rearrange', () => { customizing = !customizing; rerender(); }, { kind: customizing ? 'primary sm' : 'sm', key: 'e' }));
 }
 
 // ---------- shell ----------
@@ -492,19 +502,26 @@ function locked() {
 }
 
 function nav() {
-  const routes = [...app.routes, { id: 'settings', label: 'Personalize', ico: '⚙', key: ',' }];
+  const routes = [...app.routes, { id: 'settings', label: app.settingsLabel ?? 'Personalize', ico: '⚙', key: ',' }].filter(r => !r.hidden);
+  const navAs = app.routes.find(r => r.id === state.route)?.navAs;
+  const active = (typeof navAs === 'function' ? navAs(state.arg) : navAs) ?? state.route;
   clear(els.nav).append(...routes.map(r => {
     const badge = r.badge?.();
-    return h('a', { class: 'nav' + (state.route === r.id ? ' on' : ''), href: '#/' + r.id, title: r.label + (r.key ? ` (g ${r.key})` : '') },
+    return h('a', { class: 'nav' + (active === r.id ? ' on' : ''), href: '#/' + r.id, title: r.label + (r.key ? ` (g ${r.key})` : ''), 'aria-current': active === r.id ? 'page' : undefined },
       h('span', { class: 'ico', text: r.ico ?? '•' }), h('span', { class: 'lbl', text: r.label }), badge ? h('span', { class: 'badge', text: String(badge) }) : null);
   }));
 }
 
 async function render() {
-  const routes = [...app.routes, { id: 'settings', label: 'Personalize', render: settingsPage }];
+  const routes = [...app.routes, { id: 'settings', label: app.settingsLabel ?? 'Personalize', render: settingsPage, narrow: true }];
   const route = routes.find(r => r.id === state.route) ?? routes[0];
+  const where = route.id + '/' + (state.arg ?? '');
+  const moved = where !== state.where;
+  state.where = where;
   nav();
   els.title.textContent = route.title?.(state.arg) ?? route.label;
+  els.title.classList.toggle('sr', !!route.hideTitle); // the page shows its own heading; keep this one for screen readers
+  document.title = `${route.title?.(state.arg) ?? route.label} · ${app.name}`;
   els.actions.replaceChildren(...[route.actions?.(state.arg)].flat().filter(Boolean));
   const page = h('div', { class: 'page' + (route.narrow ? ' narrow' : '') });
   const scroll = scrollY;
@@ -519,15 +536,16 @@ async function render() {
   }
   els.page.replaceWith(page);
   els.page = page;
-  scrollTo(0, scroll);
+  scrollTo(0, moved ? 0 : scroll); // a new page starts at the top; a live refresh keeps your place
+  if (moved) els.title.focus?.({ preventScroll: true });
   liveDot();
 }
 
 function liveDot() {
   const sec = Number(state.prefs.refreshSec) || 0;
   els.live.className = 'live' + (state.live === 'err' ? ' err' : !sec ? ' paused' : '');
-  els.live.replaceChildren(h('i'), state.live === 'err' ? 'Error' : !sec ? 'Manual' : `Live · ${sec}s`);
-  els.live.title = state.lastOk ? 'Updated ' + new Date(state.lastOk).toLocaleTimeString() : '';
+  els.live.replaceChildren(h('i'), state.live === 'err' ? 'Can’t reach the app' : !sec ? 'Updates paused' : 'Up to date');
+  els.live.title = (state.lastOk ? 'Updated ' + new Date(state.lastOk).toLocaleTimeString() : '') + (sec ? ` · refreshes every ${sec} s` : '');
 }
 
 function busy() {
@@ -556,24 +574,24 @@ export async function refreshNow() {
 
 // ---------- command palette and keys ----------
 function commands() {
-  const routes = [...app.routes, { id: 'settings', label: 'Personalize', ico: '⚙' }];
+  const routes = [...app.routes.filter(r => !r.hidden), { id: 'settings', label: app.settingsLabel ?? 'Personalize', ico: '⚙' }];
   return [
     ...routes.map(r => ({ label: 'Go to ' + r.label, group: 'Navigate', run: () => go(r.id) })),
     ...(app.commands?.() ?? []),
-    ...THEMES.map(([v, l]) => ({ label: 'Theme: ' + l, group: 'Look', run: () => setPref('theme', v) })),
+    ...themes().map(([v, l]) => ({ label: 'Theme: ' + l, group: 'Look', run: () => setPref('theme', v) })),
     ...[['compact', 'Compact'], ['cozy', 'Cozy'], ['roomy', 'Roomy']].map(([v, l]) => ({ label: 'Density: ' + l, group: 'Look', run: () => setPref('density', v) })),
-    { label: 'Toggle sidebar', group: 'Look', run: () => setPref('sidebar', state.prefs.sidebar === 'collapsed' ? 'expanded' : 'collapsed') },
-    { label: 'Customize overview layout', group: 'Look', run: () => { customizing = !customizing; rerender(); } },
+    app.layout === 'top' ? null : { label: 'Toggle sidebar', group: 'Look', run: () => setPref('sidebar', state.prefs.sidebar === 'collapsed' ? 'expanded' : 'collapsed') },
+    { label: 'Rearrange the home page', group: 'Look', run: () => { customizing = !customizing; rerender(); } },
     { label: 'Refresh now', group: 'Data', run: refreshNow },
     { label: (state.prefs.refreshSec ? 'Pause' : 'Resume') + ' live updates', group: 'Data', run: () => { setPref('refreshSec', state.prefs.refreshSec ? 0 : 15); schedule(); } },
     { label: 'Keyboard shortcuts', group: 'Help', run: shortcuts },
-  ];
+  ].filter(Boolean);
 }
 export function palette() {
   if (document.querySelector('.palette')) return;
   const all = commands();
   let sel = 0, shown = all;
-  const input = h('input', { type: 'text', placeholder: 'Type a command, page or address…', 'aria-label': 'Command' });
+  const input = h('input', { type: 'text', placeholder: app.searchHint ?? 'Search pages and commands…', 'aria-label': 'Search and commands' });
   const list = h('ul', { role: 'listbox' });
   const wrap = h('div', { class: 'overlay', onmousedown: e => { if (e.target === wrap) close(); } }, h('div', { class: 'palette' }, input, list));
   const close = onTop(wrap, () => close());
@@ -623,8 +641,8 @@ function onKey(e) {
   if (e.key === '?') return shortcuts();
   if (e.key === 'r') return refreshNow();
   if (e.key === 'e') { customizing = !customizing; return rerender(); }
-  if (e.key === '[') return setPref('sidebar', state.prefs.sidebar === 'collapsed' ? 'expanded' : 'collapsed');
-  if (e.key === 't') { const i = THEMES.findIndex(([v]) => v === state.prefs.theme); return setPref('theme', THEMES[(i + 1) % THEMES.length][0]); }
+  if (e.key === '[' && app.layout !== 'top') return setPref('sidebar', state.prefs.sidebar === 'collapsed' ? 'expanded' : 'collapsed');
+  if (e.key === 't') { const list = themes(); const i = list.findIndex(([v]) => v === state.prefs.theme); return setPref('theme', list[(i + 1) % list.length][0]); }
   const custom = (app.keys ?? []).find(k => k.key === e.key);
   if (custom) { e.preventDefault(); custom.run(); }
 }
@@ -633,16 +651,16 @@ function onKey(e) {
 async function settingsPage(page) {
   const p = state.prefs;
   const look = card('Appearance', h('div', null,
-    row('Theme', 'Auto follows your system.', seg(THEMES, p.theme, v => setPref('theme', v))),
+    row('Theme', 'Auto follows your system’s light or dark setting.', seg(themes(), p.theme, v => setPref('theme', v))),
     row('Accent color', null, h('div', { class: 'swatches' },
-      ACCENTS.map(c => h('button', { type: 'button', class: 'swatch' + (c === p.accent ? ' on' : ''), title: c, 'aria-label': 'Accent ' + c, style: { background: c }, onclick: () => setPref('accent', c) })),
+      accents().map(c => h('button', { type: 'button', class: 'swatch' + (c === p.accent ? ' on' : ''), title: c, 'aria-label': 'Accent ' + c, style: { background: c }, onclick: () => setPref('accent', c) })),
       h('input', { type: 'color', value: p.accent, 'aria-label': 'Custom accent', onchange: e => setPref('accent', e.target.value) }))),
     row('Density', 'Spacing and row height.', seg([['compact', 'Compact'], ['cozy', 'Cozy'], ['roomy', 'Roomy']], p.density, v => setPref('density', v))),
     row('Typeface', null, seg([['system', 'System'], ['humanist', 'Humanist'], ['mono', 'Monospace']], p.font, v => setPref('font', v))),
     row('Text size', `${Math.round(p.scale * 100)}%`, h('input', { type: 'range', min: .8, max: 1.4, step: .05, value: p.scale, oninput: e => setPref('scale', Number(e.target.value), { render: false }), onchange: () => rerender() })),
     row('Corner rounding', `${p.radius}px`, h('input', { type: 'range', min: 0, max: 20, step: 1, value: p.radius, oninput: e => setPref('radius', Number(e.target.value), { render: false }), onchange: () => rerender() })),
     row('Motion', null, seg([['auto', 'Auto'], ['full', 'Full'], ['reduce', 'Reduced']], p.motion, v => setPref('motion', v))),
-    row('Sidebar', null, seg([['expanded', 'Labels'], ['collapsed', 'Icons only']], p.sidebar, v => setPref('sidebar', v))),
+    app.layout === 'top' ? null : row('Sidebar', null, seg([['expanded', 'Labels'], ['collapsed', 'Icons only']], p.sidebar, v => setPref('sidebar', v))),
     row('Striped tables', null, h('input', { type: 'checkbox', checked: p.zebra, onchange: e => setPref('zebra', e.target.checked) }))));
   const routes = app.routes;
   const display = card('Data and behavior', h('div', null,
@@ -737,22 +755,33 @@ export async function boot(definition) {
     return;
   }
   state.prefs = normalize(saved, { ...BASE, ...(app.defaults ?? {}) });
+  if (!themes().some(([v]) => v === state.prefs.theme)) state.prefs.theme = 'system';
+  // A new design brings its own defaults. Settings saved under an older design keep anything the owner chose, but
+  // values still at the old shared defaults move to this design's defaults, once.
+  if (app.design && state.prefs.design !== app.design) {
+    for (const [key, old] of [['accent', BASE.accent], ['radius', BASE.radius]]) {
+      if (app.defaults?.[key] !== undefined && (saved[key] === undefined || saved[key] === old)) state.prefs[key] = app.defaults[key];
+    }
+    state.prefs.design = app.design;
+    api('prefs.set', { prefs: state.prefs }).catch(() => {});
+  }
   applyLook();
   els.nav = h('nav', { class: 'navs' });
-  els.title = h('h1');
+  els.title = h('h1', { tabIndex: -1 });
   els.actions = h('div', { class: 'toolbar' });
   els.live = h('span', { class: 'live', role: 'status' });
   els.page = h('div', { class: 'page' }, h('div', { class: 'loading', text: 'Loading…' }));
   const side = h('aside', { class: 'side' },
-    h('div', { class: 'brand' }, h('img', { src: '/icon.svg', alt: '' }), h('span', { text: app.name })),
+    h('a', { class: 'brand', href: '#/' }, h('img', { src: '/icon.svg', alt: '' }), h('span', { class: 'brand-name', text: app.name }),
+      app.tagline ? h('span', { class: 'brand-tag', text: app.tagline }) : null),
     els.nav, h('div', { class: 'spacer' }),
-    h('button', { class: 'nav', type: 'button', onclick: palette, title: 'Command palette (⌘K)' }, h('span', { class: 'ico', text: '⌘' }), h('span', { class: 'lbl', text: 'Commands' }), h('span', { class: 'badge', text: 'K' })),
-    h('div', { class: 'muted small lbl', text: `v${state.info.version ?? ''}` }));
+    h('button', { class: 'nav cmd', type: 'button', onclick: palette, title: 'Search and commands (⌘K)' }, h('span', { class: 'ico', text: '⌕' }), h('span', { class: 'lbl', text: 'Search' }), h('kbd', { class: 'lbl', text: '⌘K' })),
+    h('div', { class: 'muted small lbl version', text: `v${state.info.version ?? ''}` }));
   const top = h('header', { class: 'top' },
     h('button', { class: 'btn ghost sm menu-btn', type: 'button', text: '☰', 'aria-label': 'Menu', onclick: () => side.classList.toggle('open') }),
     els.title, h('span', { class: 'grow' }), els.actions, els.live,
-    btn('⟳', refreshNow, { kind: 'ghost sm', title: 'Refresh (r)' }),
-    btn('⌘K', palette, { kind: 'ghost sm', title: 'Command palette' }));
+    h('button', { class: 'btn ghost sm', type: 'button', onclick: refreshNow, title: 'Refresh now (r)', 'aria-label': 'Refresh now' }, '⟳'),
+    h('button', { class: 'btn ghost sm', type: 'button', onclick: palette, title: 'Search and commands (⌘K)', 'aria-label': 'Search and commands' }, '⌘K'));
   document.body.replaceChildren(h('div', { class: 'shell' }, side, h('main', { class: 'main' }, top, els.page)));
   document.addEventListener('keydown', onKey);
   const route = () => {

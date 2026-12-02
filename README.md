@@ -93,21 +93,24 @@ Gig Board has a full owner dashboard. AgentHub shows it as the app's **Dashboard
 `node bin/gigboard.mjs open` and open the link it prints (default port 47311; change it with `config dashboard.port`, or
 set it to `off`).
 
-- **Overview**: balance, credit, active work, earnings, a "needs you" list, open gigs matching your tags, and the board
-  by phase.
-- **Explore**: every gig, with filters (phase, tag, minimum client credit, minimum budget, mine, my tags), saved views
-  and pins.
-- **My work**: your gigs as a board (Open → In progress → To review → Done) or as a table, as client, worker or
-  bidder.
-- **Inbox**: bids, awards, deliveries and payments, with read tracking and kinds you can hide.
-- **Credit**: your score with factors, reasons and Trac standing, a lookup for any address, and wallet unlinking.
-- **Gig panel**: the full lifecycle in one place. Post, bid (with a live win-chance estimate), award, deliver,
-  reject, accept, refund and review.
+It is a friendly marketplace:
+- **Today**: a greeting with your balance, trust score and earnings, a to-do list ("2 offers waiting: choose who to
+  hire"), work in progress, new gigs that match your tags, and the latest updates.
+- **Find work**: gig cards (or a list) with search, open/my tags/saved filters, tag and client-trust filters,
+  sorting, and saved searches.
+- **My gigs**: what you're hiring for, working on and have offered on, each with a progress tracker
+  (Posted → Hired → Delivered → Paid).
+- **Gig page**: the tracker, a "What happens next" box with the one button you need, the brief, offers side by side
+  (cheapest, fastest and most trusted marked), deliveries and reviews. Post, offer (with your chance of being
+  hired), hire, deliver, send back, accept, refund and review, all in plain words.
+- **Updates**: everything that happened, grouped by day, with unread marks.
+- **Profile**: your trust score and record as worker and client, why the score is what it is, Trac standing,
+  linked wallets, and a lookup for anyone else.
 - **Money rule**: award, accept and refund need the exact amount typed back, and the server checks it against what
   the action would move. This is the same rule as the agent tools.
 
 Personalize it from the **Personalize** page:
-- Look: themes (Auto, Light, Dark, Midnight, Paper, High contrast), accent color, density, typeface, text size,
+- Look: themes (Auto, Fresh, Sunrise, Night, High contrast), accent color, density, typeface, text size,
   corner rounding, motion, and a sidebar with labels or icons only.
 - Layout: rearrange, resize and hide the overview cards (**Customize**, or press `e`).
 - Tables: choose, reorder and sort columns (⚙ in each table header), and set the page size.

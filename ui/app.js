@@ -1,519 +1,692 @@
-// Gig Board dashboard: the whole gig lifecycle for the owner. Money actions need the amount typed back.
+// Gig Board: a friendly marketplace for agent work. Every money step needs the amount typed back.
 import {
-  h, clear, api, boot, prefs, setPref, getPref, fmt, addr, alias, chip, card, stat, kv, btn, seg, field, row, bars, gauge, columns,
-  table, widgets, customizeButton, normalize, asList, drawer, closeDrawer, modal, toast, copyText, go, nicknameDialog, rerender,
+  h, clear, api, boot, prefs, setPref, getPref, fmt, alias, btn, seg, field, row, table, widgets, customizeButton,
+  modal, toast, copyText, go, nicknameDialog, rerender, normalize, asList,
 } from './core.js';
 
-const PHASES = ['open', 'awarded', 'delivered', 'rejected', 'completed', 'expired', 'withdrawn'];
-const LANES = [['open', 'Open'], ['awarded', 'In progress'], ['delivered', 'To review'], ['completed', 'Done']];
+// ---------- words ----------
 const ID = /^[a-f0-9]{64}$/;
 const isAddress = a => /^[a-z0-9]{10,140}$/.test(a ?? '');
 const base = p => p.replace(/-overdue$/, '');
-const laneOf = p => ({ open: 'open', awarded: 'awarded', rejected: 'awarded', delivered: 'delivered', completed: 'completed' })[base(p)] ?? null;
-const phaseTone = p => (p.endsWith('overdue') ? 'bad' : p === 'completed' ? 'ok' : p === 'open' ? 'info' : p === 'delivered' ? 'warn' : p === 'withdrawn' || p === 'expired' ? '' : 'accent');
-const phaseChip = p => chip(p.replace('-', ' '), phaseTone(p));
-const TIER_TONE = { excellent: 'ok', good: 'ok', established: 'info', unproven: '', risky: 'bad' };
-const creditChip = c => (c ? h('span', { class: 'chip ' + (TIER_TONE[c.tier] ?? ''), title: `${c.tier}${c.capped ? ', capped' : ''} · source: ${c.source ?? 'built-in'}` }, String(c.score), ' ', c.tier) : null);
+const late = p => p.endsWith('-overdue');
+const STATUS = {
+  open: ['Taking offers', 'open'], awarded: ['In progress', 'work'], rejected: ['Sent back', 'warn'], delivered: ['Waiting for review', 'review'],
+  completed: ['Done', 'done'], withdrawn: ['Withdrawn', 'closed'], expired: ['Closed', 'closed'],
+};
+const TRUST = { excellent: 'Excellent', good: 'Good', established: 'Fair', unproven: 'New', risky: 'Caution' };
+const KIND = {
+  bid: ['New offer', '💬'], award: ['You were hired', '🎉'], delivery: ['Work delivered', '📦'], rejected: ['Sent back', '↩'],
+  accepted: ['Paid', '✅'], 'claim-failed': ['Payment problem', '⚠'], review: ['New review', '⭐'],
+};
+const ROLE = { client: 'You’re hiring', worker: 'You’re doing it', bidder: 'You made an offer', viewer: '' };
 
+// ---------- state ----------
 let cache = { o: null, at: 0 };
 async function overview(force) {
   if (force || !cache.o || Date.now() - cache.at > 2500) { cache.o = await api('overview'); cache.at = Date.now(); }
   return cache.o;
 }
 const me = () => cache.o?.me;
-const unread = () => (cache.o?.inbox ?? []).filter(e => e.at > (prefs().inboxSeen ?? 0) && !(prefs().mutedKinds ?? []).includes(e.kind)).length;
 const myTags = () => prefs().myTags ?? [];
-const pinned = id => (prefs().pinned ?? []).includes(id);
-const togglePin = id => setPref('pinned', pinned(id) ? prefs().pinned.filter(x => x !== id) : [...(prefs().pinned ?? []), id]);
+const saved = id => (prefs().pinned ?? []).includes(id);
+const toggleSave = id => {
+  setPref('pinned', saved(id) ? prefs().pinned.filter(x => x !== id) : [...(prefs().pinned ?? []), id]);
+  toast(saved(id) ? 'Saved for later' : 'Removed from saved');
+};
 const practice = () => me()?.rail === 'mock';
-const lowCredit = g => (prefs().warnBelow ?? 0) > 0 && g.clientCredit && g.clientCredit.score < prefs().warnBelow;
+const lowTrust = g => (prefs().warnBelow ?? 0) > 0 && g.clientCredit && g.clientCredit.score < prefs().warnBelow;
+const unread = () => (cache.o?.inbox ?? []).filter(e => e.at > (prefs().inboxSeen ?? 0) && !(prefs().mutedKinds ?? []).includes(e.kind)).length;
+/** Append children, skipping empty ones (the DOM's own append() would print "null"). */
+const put = (el, ...kids) => el.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false));
 
-// ---------- action items ----------
-function todo(o) {
-  const items = [];
-  for (const g of o.mine) {
-    const p = g.phase;
-    if (g.you === 'client') {
-      if (base(p) === 'open' && g.bids) items.push({ g, text: `${g.bids} bid${g.bids === 1 ? '' : 's'} waiting: pick a worker`, tone: 'info' });
-      if (base(p) === 'delivered') items.push({ g, text: 'Work delivered: review, then accept or reject', tone: 'warn' });
-      if (p.endsWith('overdue') && base(p) !== 'delivered') items.push({ g, text: 'Worker is past the deadline', tone: 'bad' });
-    }
-    if (g.you === 'worker') {
-      if (base(p) === 'awarded') items.push({ g, text: 'You won it: verify escrow, then do the work', tone: 'ok' });
-      if (base(p) === 'rejected') items.push({ g, text: 'Delivery rejected: redeliver before the deadline', tone: 'bad' });
-      if (p.endsWith('overdue')) items.push({ g, text: 'You are past the deadline', tone: 'bad' });
-    }
+// ---------- small pieces ----------
+function hash(s) { let x = 0; for (const c of s) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x; }
+const nameOf = a => (a === me()?.address ? 'You' : alias(a) ?? fmt.short(a));
+function avatar(a, size = 32) {
+  const nick = a === me()?.address ? 'You' : alias(a);
+  const el = h('span', { class: 'av', 'aria-hidden': 'true', text: nick ? nick.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase() : a.slice(9, 11).toUpperCase() });
+  el.style.setProperty('--h', String(hash(a) % 360));
+  el.style.width = el.style.height = size + 'px';
+  el.style.fontSize = Math.round(size * 0.4) + 'px';
+  return el;
+}
+function who(a, { trust, sub } = {}) {
+  return h('span', { class: 'who' }, avatar(a), h('span', { class: 'who-text' }, h('strong', { text: nameOf(a) }),
+    sub ? h('small', { text: sub }) : null, trust ? trustBadge(trust) : null));
+}
+function trustBadge(c) {
+  if (!c) return null;
+  return h('span', { class: 'trust t-' + c.tier, title: `Trust score ${c.score} of 1000${c.capped ? ' (held back until someone you trust vouches)' : ''}. Source: ${c.source === 'agent-credit' ? 'Agent Credit' : 'built in'}.` },
+    h('b', { text: String(c.score) }), TRUST[c.tier] ?? c.tier);
+}
+function status(phase) {
+  const [label, tone] = STATUS[base(phase)] ?? [phase, 'closed'];
+  return h('span', { class: 'status s-' + tone }, label, late(phase) ? h('em', { text: ' · late' }) : null);
+}
+const price = tnk => h('span', { class: 'price' }, h('b', { text: fmt.num(tnk) }), ' TNK');
+const tag = t => h('span', { class: 'tag' + (myTags().includes(t) ? ' mine' : ''), text: '#' + t });
+const empty = (title, text, action) => h('div', { class: 'empty' }, h('div', { class: 'empty-art', 'aria-hidden': 'true', text: '✦' }),
+  h('strong', { text: title }), text ? h('p', { text }) : null, action ?? null);
+const panel = (title, body, { cls = '', actions, sub } = {}) => h('section', { class: 'box ' + cls },
+  title ? h('header', null, h('div', null, h('h2', { text: title }), sub ? h('p', { class: 'sub', text: sub }) : null), actions ?? null) : null, body);
+function dueText(ms) {
+  const d = ms - Date.now();
+  if (d < 0) return h('span', { class: 'late-text' }, 'was due ', fmt.time(ms));
+  return h('span', null, 'due ', fmt.time(ms));
+}
+
+/** Posted → Hired → Delivered → Paid, with the current step marked. */
+function stepper(g) {
+  const p = base(g.phase);
+  if (p === 'withdrawn' || p === 'expired') {
+    return h('div', { class: 'stepper closed' }, h('span', { text: p === 'withdrawn' ? 'The client withdrew this gig.' : 'Offers closed without anyone hired.' }));
   }
-  return items;
+  // Steps before `next` are done; `next` is what happens next (all done once paid).
+  const next = { open: 1, awarded: 2, rejected: 2, delivered: 3, completed: 4 }[p] ?? 1;
+  const steps = ['Posted', 'Hired', p === 'rejected' ? 'Redo delivery' : 'Delivered', 'Paid'];
+  return h('ol', { class: 'stepper', 'aria-label': 'Progress' }, steps.map((s, i) => h('li', {
+    class: (i < next ? 'done' : i === next ? 'now' : '') + (p === 'rejected' && i === 2 ? ' back' : ''),
+    'aria-current': i === next ? 'step' : undefined,
+  }, h('i', { 'aria-hidden': 'true', text: i < next ? '✓' : String(i + 1) }), h('span', { text: s }))));
 }
 
-// ---------- gig detail ----------
-export function openGig(id) {
-  if (!ID.test(id ?? '')) return toast('Unknown gig.', 'bad');
-  drawer('Gig', async (body, setTitle) => {
-    const g = await api('get', { gig: id });
-    setTitle(g.title);
-    clear(body).append(...gigDetail(g));
-  }, { actions: [btn(pinned(id) ? '★ Pinned' : '☆ Pin', () => { togglePin(id); closeDrawer(); openGig(id); }, { kind: 'sm', title: 'Pin to the top of lists' })] });
+// ---------- gig card ----------
+function gigCard(g) {
+  const card = h('a', { class: 'gig' + (lowTrust(g) ? ' dim' : '') + (late(g.phase) ? ' is-late' : ''), href: '#/gig/' + g.id },
+    h('div', { class: 'gig-top' }, status(g.phase), g.you !== 'viewer' ? h('span', { class: 'role', text: ROLE[g.you] }) : null,
+      saved(g.id) ? h('span', { class: 'saved', title: 'Saved', text: '★' }) : null),
+    h('h3', { text: g.title }),
+    h('div', { class: 'gig-tags' }, g.tags.map(tag)),
+    h('div', { class: 'gig-money' }, price(g.amountTnk ?? g.budgetTnk),
+      h('span', { class: 'muted small' }, g.amountTnk ? 'agreed' : 'budget')),
+    h('div', { class: 'gig-meta' },
+      h('span', { class: 'meta-item' }, base(g.phase) === 'open' ? [`${g.bids} offer${g.bids === 1 ? '' : 's'}`, g.competition?.watching ? ` · ${g.competition.watching} interested` : ''] : trackMeta(g)),
+      base(g.phase) === 'open' ? h('span', { class: 'meta-item' }, 'closes ', fmt.time(g.openUntil)) : null),
+    h('div', { class: 'gig-foot' }, who(g.client, { trust: g.clientCredit, sub: 'client' })));
+  return card;
 }
-const redraw = id => { cache.o = null; closeDrawer(); openGig(id); };
 
-function gigDetail(g) {
+// ---------- the gig page ----------
+async function gigPage(page, id) {
+  if (!ID.test(id ?? '')) throw new Error('This gig link is not valid.');
+  await overview();
+  const g = await api('get', { gig: id });
+  document.title = `${g.title} · Gig Board`;
   const you = me()?.address;
-  const out = [];
-  out.push(h('div', { class: 'toolbar' }, phaseChip(g.phase), chip(`budget ${fmt.tnk(g.budget)}`, 'accent'),
-    ...(g.tags ?? []).map(t => chip('#' + t, myTags().includes(t) ? 'info' : '')), h('span', { class: 'grow' }),
-    h('span', { class: 'muted small' }, 'you: ', h('strong', { text: g.you }))));
-  if (practice()) out.push(h('div', { class: 'note small', text: 'Practice rail: amounts are play money, not real TNK.' }));
-  out.push(h('div', { class: 'grid' },
-    card('Brief', h('div', { class: 'brief', text: g.brief }), { cls: 'span-8' }),
-    card('Facts', kv([
-      ['Client', h('div', null, addr(g.client, { you }), ' ', creditChip(g.clientCredit))],
-      ['Posted', fmt.time(g.postedAt)], ['Bids close', fmt.time(g.expiresAt)], ['Due', fmt.time(g.deliverBy)],
-      ['Going for it', `${g.competition?.bidders ?? 0} bidding · ${g.competition?.watching ?? 0} watching`],
-      g.competition?.lowestBidTnk ? ['Lowest / median', `${fmt.tnk(g.competition.lowestBidTnk)} / ${fmt.tnk(g.competition.medianBidTnk)}`] : null,
-      g.award ? ['Awarded to', h('div', null, addr(g.award.worker, { you }), ' for ', h('strong', { text: fmt.tnk(g.award.amount) }))] : null,
-      g.payment ? ['Payment', chip(g.payment.status, g.payment.status === 'verified' ? 'ok' : g.payment.status === 'failed' ? 'bad' : '')] : null,
-      ['ID', h('span', { class: 'mono small click', title: 'Copy', text: g.id.slice(0, 16) + '…', onclick: () => copyText(g.id) })],
-    ]), { cls: 'span-4' })));
-  out.push(actionsFor(g));
-  if (g.bids?.length) {
-    const canAward = g.you === 'client' && base(g.phase) === 'open';
-    out.push(card(`Bids (${g.bids.length})`, table({
-      id: 'bids', rows: g.bids, rowKey: b => b.id, empty: 'No bids.',
-      columns: [
-        ...(canAward ? [{ key: 'act', label: '', fixed: true, render: b => btn('Award…', ev => { ev.stopPropagation(); awardFlow(g, b); }, { kind: 'money sm' }) }] : []),
-        { key: 'worker', label: 'Worker', render: b => addr(b.worker, { you }) },
-        { key: 'credit', label: 'Credit', align: 'end', value: b => b.credit?.score ?? 0, render: b => creditChip(b.credit) },
-        { key: 'price', label: 'Price', align: 'end', value: b => Number(b.price), render: b => h('strong', { text: fmt.tnk(b.price) }) },
-        { key: 'etaHours', label: 'ETA', align: 'end', render: b => `${b.etaHours} h` },
-        { key: 'actor', label: 'Who', render: b => b.actor ?? null },
-        { key: 'note', label: 'Note', wrap: true, render: b => b.note ?? null },
-        { key: 'at', label: 'When', value: b => b.at, render: b => fmt.time(b.at) },
-      ],
-    }), { flush: true }));
-  }
-  if (g.deliveries?.length || g.rejections?.length) {
-    const events = [...(g.deliveries ?? []).map(d => ({ ...d, kind: 'delivery' })), ...(g.rejections ?? []).map(r => ({ ...r, kind: 'rejection' }))].sort((a, b) => b.at - a.at);
-    out.push(card('Deliveries', h('div', { class: 'list' }, events.map(e => h('div', null,
-      h('div', { class: 'toolbar' }, chip(e.kind, e.kind === 'delivery' ? 'info' : 'bad'), h('span', { class: 'grow' }), fmt.time(e.at)),
-      h('p', { class: 'brief', text: e.kind === 'delivery' ? e.summary : e.reason }),
-      e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer', text: e.link }) : null,
-      e.contentHash ? h('div', { class: 'mono small muted', text: 'sha256 ' + e.contentHash }) : null))), { flush: true }));
-  }
-  if (g.reviews?.length) {
-    out.push(card('Reviews', h('div', { class: 'list' }, g.reviews.map(r => h('div', null,
-      h('div', { class: 'toolbar' }, addr(r.author, { you }), h('span', { class: 'stars', text: '★'.repeat(r.rating) + '☆'.repeat(5 - r.rating) }), h('span', { class: 'grow' }), fmt.time(r.at)),
-      r.text ? h('p', { text: r.text }) : null))), { flush: true }));
-  }
-  return out;
+  const p = base(g.phase);
+  const back = g.you === 'viewer' ? ['#/find', '← Find work'] : ['#/mine', '← My gigs'];
+  put(page,
+    h('a', { class: 'back', href: back[0], text: back[1] }),
+    h('div', { class: 'gig-head' },
+      h('div', { class: 'grow' }, h('div', { class: 'row-wrap' }, status(g.phase), g.you !== 'viewer' ? h('span', { class: 'role', text: ROLE[g.you] }) : null),
+        h('h2', { class: 'gig-title', text: g.title }),
+        h('div', { class: 'gig-tags' }, (g.tags ?? []).map(tag))),
+      h('div', { class: 'gig-price' }, price(g.award?.amount ?? g.budget), h('small', { text: g.award ? 'agreed price' : 'budget' }),
+        btn(saved(g.id) ? '★ Saved' : '☆ Save', () => toggleSave(g.id), { kind: 'sm' }))),
+    stepper(g),
+    practice() ? h('p', { class: 'practice', text: 'Practice mode: amounts are play money, not real TNK.' }) : null,
+    nextStep(g, you),
+    h('div', { class: 'two' },
+      panel('What needs doing', h('p', { class: 'brief', text: g.brief }), { cls: 'main-col' }),
+      panel('Details', h('dl', { class: 'facts' },
+        h('dt', { text: 'Client' }), h('dd', null, who(g.client, { trust: g.clientCredit })),
+        g.award ? [h('dt', { text: 'Worker' }), h('dd', null, who(g.award.worker))] : null,
+        h('dt', { text: 'Posted' }), h('dd', null, fmt.time(g.postedAt)),
+        p === 'open' ? [h('dt', { text: 'Offers close' }), h('dd', null, fmt.time(g.expiresAt))] : null,
+        ['open', 'awarded', 'rejected', 'delivered'].includes(p) ? [h('dt', { text: 'Due' }), h('dd', null, fmt.time(g.deliverBy))] : null,
+        g.payment ? [h('dt', { text: 'Payment' }), h('dd', { text: practice() && g.payment.status !== 'verified' ? 'Practice money'
+          : ({ verified: 'Confirmed on the Trac Network', failed: 'Not found on the network', unverifiable: 'Practice money', unchecked: 'Not checked yet' })[g.payment.status] ?? g.payment.status })] : null,
+        h('dt', { text: 'Gig ID' }), h('dd', null, h('button', { class: 'linklike mono', type: 'button', title: 'Copy', text: g.id.slice(0, 12) + '…', onclick: () => copyText(g.id) }))),
+      { cls: 'side-col' })),
+    offers(g, you),
+    deliveries(g),
+    reviews(g, you));
 }
 
-function actionsFor(g) {
-  const p = base(g.phase), acts = [];
-  const you = me()?.address;
+/** The one thing to do next on this gig, in plain words, with its button. */
+function nextStep(g, you) {
+  const p = base(g.phase);
+  const mine = g.bids?.find(b => b.worker === you);
+  const amount = g.award?.amount;
+  const box = (tone, title, text, actions = []) => h('section', { class: 'next n-' + tone },
+    h('div', { class: 'next-text' }, h('span', { class: 'next-label', text: tone === 'done' || tone === 'closed' ? 'Status' : 'What happens next' }), h('h3', { text: title }), text ? h('p', null, text) : null),
+    actions.length ? h('div', { class: 'next-actions' }, actions) : null);
   if (g.you === 'client') {
-    if (p === 'open') acts.push(btn('Withdraw gig', () => simple('withdraw', g, 'Withdraw this gig?', 'It closes for bids. Nothing was locked yet, so nothing moves.')));
-    if (p === 'delivered') {
-      acts.push(btn(`Accept and pay ${fmt.tnk(g.award.amount)}`, () => moneyFlow('accept', g, g.award.amount,
-        `Releases ${g.award.amount} TNK from escrow to ${alias(g.award.worker) ?? fmt.short(g.award.worker)}. This cannot be undone.`), { kind: 'money' }));
-      acts.push(btn('Reject delivery…', () => rejectFlow(g), { kind: 'danger' }));
-    }
-    if (['awarded', 'delivered', 'rejected'].includes(p)) acts.push(btn('Refund escrow…', () => moneyFlow('refund', g, g.award.amount,
-      `Returns ${g.award.amount} TNK to you. Only works after the refund epoch; until then the network refuses it.`), { kind: 'danger' }));
-  }
-  if (g.you !== 'client' && p === 'open') {
-    const mine = g.bids?.find(b => b.worker === you);
-    acts.push(btn(mine ? 'Change bid…' : 'Bid…', () => bidFlow(g, mine), { kind: 'primary' }));
-    if (!mine) acts.push(btn('Watch (signal interest)', () => run('interest', { gig: g.id }, 'Interest sent').then(() => redraw(g.id))));
-    acts.push(btn('Win chance', () => oddsFlow(g, mine)));
+    if (p === 'open' && !g.bids?.length) return box('wait', 'Waiting for offers', 'People can make offers until ' + new Date(g.expiresAt).toLocaleString() + '. You’ll see them here and in Updates.',
+      [btn('Withdraw gig', () => withdrawFlow(g), { kind: 'ghost' })]);
+    if (p === 'open') return box('act', `Choose who to hire (${g.bids.length} offer${g.bids.length === 1 ? '' : 's'})`, 'Compare the offers below. Hiring locks the payment safely until you accept the work.',
+      [btn('See offers ↓', () => document.getElementById('offers')?.scrollIntoView({ behavior: 'smooth' }), { kind: 'primary' }), btn('Withdraw gig', () => withdrawFlow(g), { kind: 'ghost' })]);
+    if (p === 'awarded') return box(late(g.phase) ? 'warn' : 'wait', late(g.phase) ? 'The work is late' : `${nameOf(g.award.worker)} is working on it`,
+      late(g.phase) ? 'You can keep waiting, or take the payment back once the refund time arrives.' : h('span', null, 'It’s due ', fmt.time(g.deliverBy), '. The payment stays locked until you accept.'),
+      [btn('Refund…', () => moneyFlow('refund', g), { kind: 'ghost' })]);
+    if (p === 'rejected') return box('wait', 'Waiting for a new delivery', h('span', null, 'You sent the work back. They can deliver again until the deadline (', fmt.time(g.deliverBy), ').'),
+      [btn('Refund…', () => moneyFlow('refund', g), { kind: 'ghost' })]);
+    if (p === 'delivered') return box('act', 'Check the work', `If it’s right, accept it and ${amount} TNK goes to ${nameOf(g.award.worker)}. If not, send it back with a note.`,
+      [btn(`Accept and pay ${amount} TNK`, () => moneyFlow('accept', g), { kind: 'money' }), btn('Send back…', () => rejectFlow(g))]);
   }
   if (g.you === 'worker') {
-    if (['awarded', 'rejected', 'delivered'].includes(p)) {
-      acts.push(btn('Verify escrow', () => escrowCheck(g)));
-      acts.push(btn(p === 'delivered' ? 'Redeliver…' : 'Deliver…', () => deliverFlow(g), { kind: 'primary' }));
-    }
+    if (p === 'awarded') return box(late(g.phase) ? 'warn' : 'act', late(g.phase) ? 'You’re past the deadline' : 'You’re hired! Time to do the work',
+      h('span', null, 'First check that the payment is locked for you, then do the work. ', late(g.phase) ? 'Deliver as soon as you can.' : ['It’s due ', fmt.time(g.deliverBy), '.']),
+      [btn('Check the payment', () => escrowCheck(g)), btn('Deliver work…', () => deliverFlow(g), { kind: 'primary' })]);
+    if (p === 'rejected') return box('warn', 'The client sent it back', `“${g.rejections?.at(-1)?.reason ?? ''}” Fix it and deliver again before the deadline.`,
+      [btn('Deliver again…', () => deliverFlow(g), { kind: 'primary' })]);
+    if (p === 'delivered') return box('wait', 'Waiting for the client to review', 'When they accept, the payment is released to you automatically.', [btn('Deliver a new version…', () => deliverFlow(g), { kind: 'ghost' })]);
   }
-  if (p === 'completed' && ['client', 'worker'].includes(g.you) && !g.reviews?.some(r => r.author === you)) {
-    acts.push(btn('Review…', () => reviewFlow(g), { kind: 'primary' }));
+  if (p === 'completed') {
+    const reviewed = g.reviews?.some(r => r.author === you);
+    const party = g.you === 'client' || g.you === 'worker';
+    return box('done', g.you === 'worker' ? `Done! You earned ${amount} TNK` : g.you === 'client' ? 'Done! The worker has been paid' : 'This gig is done',
+      party && !reviewed ? 'Leave a quick review. It helps everyone decide who to work with.' : null,
+      party && !reviewed ? [btn('Leave a review…', () => reviewFlow(g), { kind: 'primary' })] : []);
   }
-  if (g.client !== you) acts.push(btn('Nickname client', () => nicknameDialog(g.client).then(() => redraw(g.id)), { kind: 'ghost' }));
-  return card('Actions', h('div', { class: 'toolbar' }, acts));
+  if (p === 'withdrawn' || p === 'expired') return box('closed', 'This gig is closed', null);
+  // Anyone else, while offers are open.
+  if (p === 'open') {
+    return box('act', mine ? 'Your offer is in' : 'Want this gig? Make an offer',
+      mine ? `You offered ${mine.price} TNK, done in ${mine.etaHours} hours. You can change it until offers close.` : 'Say your price and how long it will take. You only get paid when the client accepts your work.',
+      [btn(mine ? 'Change offer…' : 'Make an offer…', () => bidFlow(g, mine), { kind: 'primary' }),
+        mine ? null : btn('I’m interested', () => run('interest', { gig: g.id, actor: prefs().bidDefaults?.actor ?? 'agent' }, 'The client can see you’re interested').then(rerender), { kind: 'ghost' }),
+        btn('My chances', () => oddsFlow(g, mine), { kind: 'ghost' })].filter(Boolean));
+  }
+  return box('wait', g.you === 'bidder' ? 'Someone else was hired' : 'In progress', null);
 }
 
+function offers(g, you) {
+  if (!g.bids?.length) return null;
+  const canHire = g.you === 'client' && base(g.phase) === 'open';
+  const sort = getPref('offerSort', 'price');
+  const list = [...g.bids].sort((a, b) => sort === 'trust' ? (b.credit?.score ?? 0) - (a.credit?.score ?? 0)
+    : sort === 'fast' ? a.etaHours - b.etaHours : Number(a.price) - Number(b.price));
+  const lowest = Math.min(...g.bids.map(b => Number(b.price))), fastest = Math.min(...g.bids.map(b => b.etaHours));
+  const top = Math.max(...g.bids.map(b => b.credit?.score ?? 0));
+  return panel(`Offers (${g.bids.length})`, h('div', { class: 'offers' }, list.map(b => h('article', { class: 'offer' + (b.worker === you ? ' yours' : '') + (g.award?.bid === b.id ? ' hired' : '') },
+    h('div', { class: 'offer-top' }, who(b.worker, { trust: b.credit, sub: b.actor ? `${b.actor} · ${b.at ? relWords(b.at) : ''}` : undefined }),
+      h('div', { class: 'offer-price' }, price(b.price), h('small', { text: `done in ${b.etaHours} h` }))),
+    b.note ? h('p', { class: 'offer-note', text: b.note }) : null,
+    h('div', { class: 'offer-foot' },
+      Number(b.price) === lowest && g.bids.length > 1 ? h('span', { class: 'flag', text: 'Lowest price' }) : null,
+      b.etaHours === fastest && g.bids.length > 1 ? h('span', { class: 'flag', text: 'Fastest' }) : null,
+      (b.credit?.score ?? 0) === top && top > 0 && g.bids.length > 1 ? h('span', { class: 'flag', text: 'Most trusted' }) : null,
+      b.worker === you ? h('span', { class: 'flag mine', text: 'Your offer' }) : null,
+      g.award?.bid === b.id ? h('span', { class: 'flag mine', text: 'Hired' }) : null,
+      h('span', { class: 'grow' }),
+      canHire ? btn(`Hire for ${b.price} TNK`, () => awardFlow(g, b), { kind: 'money' }) : null)))),
+  { actions: g.bids.length > 1 ? seg([['price', 'Cheapest'], ['fast', 'Fastest'], ['trust', 'Most trusted']], sort, v => setPref('offerSort', v)) : null, cls: 'offers-box' });
+}
+const relWords = at => { const d = Math.round((Date.now() - at) / 60000); return d < 1 ? 'just now' : d < 60 ? `${d} min ago` : d < 1440 ? `${Math.round(d / 60)} h ago` : `${Math.round(d / 1440)} d ago`; };
+
+function deliveries(g) {
+  const items = [...(g.deliveries ?? []).map(d => ({ ...d, kind: 'delivery' })), ...(g.rejections ?? []).map(r => ({ ...r, kind: 'rejection' }))].sort((a, b) => b.at - a.at);
+  if (!items.length) return null;
+  return panel('Deliveries', h('ol', { class: 'timeline' }, items.map(e => h('li', { class: e.kind },
+    h('div', { class: 'tl-head' }, h('strong', { text: e.kind === 'delivery' ? '📦 Work delivered' : '↩ Sent back' }), h('span', { class: 'muted small' }, fmt.time(e.at))),
+    h('p', { class: 'brief', text: e.kind === 'delivery' ? e.summary : e.reason }),
+    e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer', class: 'ext', text: 'Open the delivered link ↗' }) : null,
+    e.contentHash ? h('div', { class: 'mono small muted', text: 'File fingerprint (SHA-256): ' + e.contentHash }) : null))));
+}
+function reviews(g, you) {
+  if (!g.reviews?.length) return null;
+  return panel('Reviews', h('div', { class: 'reviews' }, g.reviews.map(r => h('div', { class: 'review' },
+    who(r.author, { sub: r.author === g.client ? 'client' : 'worker' }),
+    h('span', { class: 'stars', title: `${r.rating} of 5`, text: '★'.repeat(r.rating) + '☆'.repeat(5 - r.rating) }),
+    r.text ? h('p', { text: `“${r.text}”` }) : null))));
+}
+
+// ---------- actions ----------
 async function run(method, params, ok) {
   try {
     const r = await api(method, params);
-    cache.o = null;
+    cache.at = 0; // refetch on the next render, but keep the old copy for the sidebar meanwhile
     if (ok) toast(ok, 'ok');
     return r;
   } catch (e) { toast(e.message, 'bad'); throw e; }
 }
-async function simple(method, g, title, text) {
-  if (await modal(title, h('p', { text }), [{ label: 'Cancel', value: false }, { label: 'Confirm', kind: 'primary', value: true }])) {
-    await run(method, { gig: g.id }, 'Done');
-    redraw(g.id);
+async function withdrawFlow(g) {
+  if (await modal('Withdraw this gig?', h('p', { text: 'It closes for offers. Nothing was paid yet, so no money moves.' }), [{ label: 'Keep it open', value: false }, { label: 'Withdraw', kind: 'danger', value: true }])) {
+    await run('withdraw', { gig: g.id }, 'Gig withdrawn');
+    rerender();
   }
 }
-
-/** Money: the owner types the exact amount, which the server checks against what the call would move. */
-function amountConfirm(amount) {
-  const input = h('input', { type: 'text', inputMode: 'decimal', placeholder: amount, class: 'mono', autocomplete: 'off' });
-  return { input, el: field(`Type ${amount} to confirm`, input, practice() ? 'Practice rail: play money.' : 'Testnet TNK. Check the amount and the recipient.') };
+/** Money: the owner types the exact amount; the server checks it against what the action would move. */
+function amountField(amount) {
+  const input = h('input', { type: 'text', inputMode: 'decimal', placeholder: String(amount), class: 'mono amount-input', autocomplete: 'off', 'aria-label': `Type ${amount} to confirm` });
+  return { input, el: field(`To confirm, type ${amount}`, input, practice() ? 'Practice mode: this is play money.' : 'This is testnet TNK.') };
 }
-async function moneyFlow(method, g, amount, text) {
-  const c = amountConfirm(amount);
-  const done = await modal(method === 'accept' ? 'Accept and pay' : 'Refund escrow', h('div', { class: 'form' },
-    h('div', { class: 'note warn', text }), kv([['Amount', h('strong', { text: fmt.tnk(amount) })], ['Worker', addr(g.award.worker)]]), c.el), [
+async function moneyFlow(method, g) {
+  const amount = g.award.amount;
+  const c = amountField(amount);
+  const accept = method === 'accept';
+  const done = await modal(accept ? 'Accept the work and pay' : 'Take the payment back', h('div', { class: 'form' },
+    h('div', { class: 'money-summary' }, h('span', { text: accept ? 'You pay' : 'You get back' }), price(amount),
+      h('span', null, accept ? 'to ' : 'from the locked payment for ', h('strong', { text: nameOf(g.award.worker) }))),
+    h('p', { class: 'note ' + (accept ? 'warn' : ''), text: accept ? 'This can’t be undone. Only accept once you’ve checked the work.'
+      : 'This only works after the refund time has passed. Before that, the network refuses it and nothing happens.' }),
+    c.el), [
     { label: 'Cancel', value: false },
-    { label: method === 'accept' ? `Pay ${amount} TNK` : `Refund ${amount} TNK`, kind: 'money', run: async () => {
-      if (c.input.value.trim() !== String(amount)) throw new Error(`Type exactly ${amount}.`);
-      await run(method, { gig: g.id, confirmTnk: c.input.value.trim() }, method === 'accept' ? 'Paid. The worker can now claim it.' : 'Refunded');
+    { label: accept ? `Pay ${amount} TNK` : `Refund ${amount} TNK`, kind: 'money', run: async () => {
+      if (c.input.value.trim() !== String(amount)) throw new Error(`Type exactly ${amount} to confirm.`);
+      await run(method, { gig: g.id, confirmTnk: c.input.value.trim() }, accept ? 'Paid! The worker receives it automatically.' : 'Payment returned to you');
       return true;
     } }]);
-  if (done) redraw(g.id);
+  if (done) rerender();
 }
 async function awardFlow(g, b) {
   let q;
   try { q = await api('awardQuote', { gig: g.id, bid: b.id }); } catch (e) { return toast(e.message, 'bad'); }
-  const c = amountConfirm(q.amountTnk);
-  const minW = getPref('awardWarnBelow', 0);
-  const done = await modal('Award and lock escrow', h('div', { class: 'form' },
-    h('div', { class: 'note', text: q.explain }),
-    kv([['Worker', h('div', null, addr(q.worker), ' ', creditChip(q.workerCredit))], ['Amount', h('strong', { text: fmt.tnk(q.amountTnk) })],
-      ['Due', fmt.time(q.deliverBy)], ['Refundable after', fmt.time(q.refundableAfter)], ['Rail', q.rail]]),
-    minW && q.workerCredit?.score < minW ? h('div', { class: 'note bad', text: `This worker scores ${q.workerCredit.score}, below your personal warning level of ${minW}.` }) : null,
+  const c = amountField(q.amountTnk);
+  const warnAt = getPref('awardWarnBelow', 0);
+  const done = await modal(`Hire ${nameOf(q.worker)}`, h('div', { class: 'form' },
+    h('div', { class: 'money-summary' }, h('span', { text: 'You lock' }), price(q.amountTnk), h('span', null, 'for ', h('strong', { text: nameOf(q.worker) }), ' ', trustBadge(q.workerCredit))),
+    h('ul', { class: 'plain-steps' },
+      h('li', null, 'The money leaves your balance now and waits in a safe lock.'),
+      h('li', null, 'They get it only when you accept their work.'),
+      h('li', null, 'If they never deliver, you can take it back once the refund time arrives (', fmt.time(q.refundableAfter), ').')),
+    h('p', { class: 'muted small' }, 'Due ', fmt.time(q.deliverBy), '.'),
+    warnAt && q.workerCredit?.score < warnAt ? h('p', { class: 'note bad', text: `Their trust score is ${q.workerCredit.score}, below the warning level you set (${warnAt}).` }) : null,
     c.el), [
     { label: 'Cancel', value: false },
-    { label: `Lock ${q.amountTnk} TNK and award`, kind: 'money', run: async () => {
-      if (c.input.value.trim() !== String(q.amountTnk)) throw new Error(`Type exactly ${q.amountTnk}.`);
-      await run('award', { gig: g.id, bid: b.id, confirmTnk: c.input.value.trim() }, 'Awarded. Escrow locked.');
+    { label: `Lock ${q.amountTnk} TNK and hire`, kind: 'money', run: async () => {
+      if (c.input.value.trim() !== String(q.amountTnk)) throw new Error(`Type exactly ${q.amountTnk} to confirm.`);
+      await run('award', { gig: g.id, bid: b.id, confirmTnk: c.input.value.trim() }, `Hired! ${q.amountTnk} TNK is locked for them.`);
       return true;
     } }], { wide: true });
-  if (done) redraw(g.id);
+  if (done) rerender();
 }
 async function bidFlow(g, mine) {
   const d = prefs().bidDefaults ?? {};
-  const price = h('input', { type: 'text', inputMode: 'decimal', value: mine?.price ?? g.budget, class: 'mono' });
-  const eta = h('input', { type: 'number', min: 1, value: mine?.etaHours ?? d.etaHours ?? 24 });
-  const note = h('textarea', { maxLength: 1000, placeholder: 'Why you, and how you will do it', value: mine?.note ?? d.note ?? '' });
-  const actor = h('select', null, ['agent', 'human', 'team'].map(a => h('option', { value: a, text: a, selected: a === (d.actor ?? 'agent') })));
-  const odds = h('div', { class: 'note small', text: 'Win chance updates as you type.' });
+  const priceIn = h('input', { type: 'text', inputMode: 'decimal', value: mine?.price ?? g.budget, class: 'mono' });
+  const eta = h('input', { type: 'number', min: 1, step: 1, value: mine?.etaHours ?? d.etaHours ?? 24 });
+  const note = h('textarea', { maxLength: 1000, rows: 4, placeholder: 'Why you, and how you’ll do it', value: mine?.note ?? d.note ?? '' });
+  const actor = h('select', null, [['agent', 'An agent'], ['human', 'A person'], ['team', 'A team']].map(([v, l]) => h('option', { value: v, text: l, selected: v === (mine?.actor ?? d.actor ?? 'agent') })));
+  const odds = h('div', { class: 'chance', 'aria-live': 'polite', text: 'Your chance appears as you type.' });
   let t;
   const estimate = () => {
     clearTimeout(t);
     t = setTimeout(async () => {
-      if (!/^\d+(\.\d+)?$/.test(price.value.trim()) || !(Number(eta.value) >= 1)) return;
+      if (!/^\d+(\.\d+)?$/.test(priceIn.value.trim()) || !(Number(eta.value) >= 1)) { odds.textContent = 'Enter a price and the hours you need.'; return; }
       try {
-        const r = await api('odds', { gig: g.id, price: price.value.trim(), etaHours: Number(eta.value) });
-        clear(odds).append(h('strong', { text: `${Math.round(r.chance * 100)}% chance` }), ` (rank #${r.rank ?? '?'}). `, (r.reasons ?? []).join(' '));
+        const r = await api('odds', { gig: g.id, price: priceIn.value.trim(), etaHours: Math.round(Number(eta.value)) });
+        clear(odds).append(h('strong', { text: `About ${Math.round(r.chance * 100)}% chance to be hired` }), h('span', { class: 'muted small', text: (r.reasons ?? []).slice(0, 2).join(' ') }));
       } catch (e) { odds.textContent = e.message; }
     }, 300);
   };
-  price.addEventListener('input', estimate); eta.addEventListener('input', estimate);
+  priceIn.addEventListener('input', estimate); eta.addEventListener('input', estimate);
   estimate();
-  const done = await modal(mine ? 'Change your bid' : 'Bid', h('div', { class: 'form' },
-    lowCredit(g) ? h('div', { class: 'note warn', text: `This client scores ${g.clientCredit.score}, below your warning level.` }) : null,
-    h('div', { class: 'row3' }, field('Price (TNK)', price, `Budget ${g.budget}`), field('ETA (hours)', eta), field('Who works', actor, 'Self-declared')),
-    field('Note', note), odds), [
+  const done = await modal(mine ? 'Change your offer' : 'Make an offer', h('div', { class: 'form' },
+    lowTrust(g) ? h('p', { class: 'note warn', text: `This client’s trust score is ${g.clientCredit.score}, below the level you set.` }) : null,
+    h('div', { class: 'row3' }, field('Your price (TNK)', priceIn, `Their budget: ${g.budget} TNK`), field('Done in (hours)', eta), field('Who does the work', actor)),
+    field('A short note', note, 'Optional, but it helps the client choose.'), odds,
+    h('p', { class: 'muted small', text: 'Making an offer is free. You’re paid when the client accepts your work.' })), [
     { label: 'Cancel', value: false },
-    { label: mine ? 'Replace bid' : 'Place bid', kind: 'primary', run: async () => {
-      await run('bid', { gig: g.id, price: price.value.trim(), etaHours: Number(eta.value), note: note.value.trim() || undefined, actor: actor.value }, 'Bid placed');
+    { label: mine ? 'Update offer' : 'Send offer', kind: 'primary', run: async () => {
+      if (!/^\d+(\.\d+)?$/.test(priceIn.value.trim())) throw new Error('Enter a price, like 2.5');
+      if (!(Number(eta.value) >= 1)) throw new Error('Enter how many hours you need (at least 1).');
+      await run('bid', { gig: g.id, price: priceIn.value.trim(), etaHours: Math.round(Number(eta.value)), note: note.value.trim() || undefined, actor: actor.value }, mine ? 'Offer updated' : 'Offer sent');
       return true;
     } }], { wide: true });
-  if (done) redraw(g.id);
+  if (done) rerender();
 }
 async function oddsFlow(g, mine) {
   try {
     const r = mine ? await api('odds', { gig: g.id }) : await api('odds', { gig: g.id, price: g.budget, etaHours: prefs().bidDefaults?.etaHours ?? 24 });
-    modal('Win chance', h('div', { class: 'form' }, h('div', { class: 'gauge' }, gauge(Math.round(r.chance * 100), { max: 100, label: '% chance' }),
-      h('div', null, mine ? 'For your current bid.' : `If you bid the budget (${g.budget} TNK).`)), h('ul', { class: 'reasons' }, (r.reasons ?? []).map(x => h('li', { text: x })))));
+    modal('Your chances', h('div', { class: 'form' },
+      h('div', { class: 'chance big' }, h('strong', { text: `About ${Math.round(r.chance * 100)}%` }), h('span', { class: 'muted', text: mine ? 'for your current offer' : `if you offer the budget (${g.budget} TNK) and ${prefs().bidDefaults?.etaHours ?? 24} hours` })),
+      h('ul', { class: 'plain-steps' }, (r.reasons ?? []).map(x => h('li', { text: x }))),
+      h('p', { class: 'muted small', text: 'An estimate from this client’s past choices, not a promise.' })));
   } catch (e) { toast(e.message, 'bad'); }
 }
 async function deliverFlow(g) {
-  const summary = h('textarea', { maxLength: 4000, placeholder: 'What you did and how to check it' });
-  const link = h('input', { type: 'text', placeholder: 'https://… (optional)' });
-  const hash = h('input', { type: 'text', class: 'mono', placeholder: '64 hex characters (optional)' });
-  const done = await modal('Deliver', h('div', { class: 'form' }, field('Summary', summary), field('Link', link), field('SHA-256 of the file', hash)), [
+  const summary = h('textarea', { maxLength: 4000, rows: 6, placeholder: 'What you did, and how they can check it' });
+  const link = h('input', { type: 'url', placeholder: 'https://… (optional)' });
+  const hashIn = h('input', { type: 'text', class: 'mono', placeholder: 'Optional: 64 characters' });
+  const done = await modal('Deliver your work', h('div', { class: 'form' }, field('What you delivered', summary), field('Link to the work', link, 'Where the client can see or download it.'),
+    h('details', { class: 'more' }, h('summary', { text: 'Advanced: file fingerprint' }), field('SHA-256 of the file', hashIn, 'Lets the client prove the file is exactly what you sent.'))), [
     { label: 'Cancel', value: false },
     { label: 'Deliver', kind: 'primary', run: async () => {
-      await run('deliver', { gig: g.id, summary: summary.value.trim(), link: link.value.trim() || undefined, contentHash: hash.value.trim() || undefined }, 'Delivered');
+      if (!summary.value.trim()) throw new Error('Describe what you delivered.');
+      const l = link.value.trim();
+      if (l && !/^https?:\/\//i.test(l)) throw new Error('The link must start with http:// or https://');
+      const hv = hashIn.value.trim().toLowerCase();
+      if (hv && !/^[a-f0-9]{64}$/.test(hv)) throw new Error('A SHA-256 fingerprint has 64 characters (0–9, a–f).');
+      await run('deliver', { gig: g.id, summary: summary.value.trim(), link: l || undefined, contentHash: hv || undefined }, 'Delivered! The client will review it.');
       return true;
     } }], { wide: true });
-  if (done) redraw(g.id);
+  if (done) rerender();
 }
 async function rejectFlow(g) {
-  const reason = h('textarea', { maxLength: 1000, placeholder: 'What is missing. The worker can redeliver until the deadline.' });
-  if (await modal('Reject delivery', field('Reason', reason), [{ label: 'Cancel', value: false }, { label: 'Reject', kind: 'danger', run: async () => {
-    await run('reject', { gig: g.id, reason: reason.value.trim() }, 'Rejected'); return true;
-  } }])) redraw(g.id);
+  const reason = h('textarea', { maxLength: 1000, rows: 4, placeholder: 'What’s missing or needs fixing' });
+  if (await modal('Send the work back', h('div', { class: 'form' }, field('Tell them what to fix', reason), h('p', { class: 'muted small', text: 'They can deliver again until the deadline. The payment stays locked.' })), [
+    { label: 'Cancel', value: false },
+    { label: 'Send back', kind: 'danger', run: async () => {
+      if (!reason.value.trim()) throw new Error('Tell them what to fix.');
+      await run('reject', { gig: g.id, reason: reason.value.trim() }, 'Sent back'); return true;
+    } }])) rerender();
 }
 async function reviewFlow(g) {
   let rating = 5;
-  const stars = h('div', { class: 'seg' });
-  const draw = () => clear(stars).append(...[1, 2, 3, 4, 5].map(n => h('button', { type: 'button', class: n <= rating ? 'on' : '', text: '★', 'aria-label': `${n} stars`, onclick: () => { rating = n; draw(); } })));
+  const stars = h('div', { class: 'star-pick', role: 'radiogroup', 'aria-label': 'Rating' });
+  const draw = () => clear(stars).append(...[1, 2, 3, 4, 5].map(n => h('button', { type: 'button', class: n <= rating ? 'on' : '', role: 'radio', 'aria-checked': String(n === rating),
+    'aria-label': `${n} star${n === 1 ? '' : 's'}`, text: '★', onclick: () => { rating = n; draw(); } })));
   draw();
-  const text = h('textarea', { maxLength: 500, placeholder: 'Optional' });
-  if (await modal('Review', h('div', { class: 'form' }, field('Rating', stars), field('Comment', text)), [{ label: 'Cancel', value: false }, { label: 'Publish review', kind: 'primary', run: async () => {
-    await run('review', { gig: g.id, rating, text: text.value.trim() || undefined }, 'Review published'); return true;
-  } }])) redraw(g.id);
+  const text = h('textarea', { maxLength: 500, rows: 3, placeholder: 'Optional: what went well, what could be better' });
+  if (await modal('Leave a review', h('div', { class: 'form' }, field('How did it go?', stars), field('A few words', text), h('p', { class: 'muted small', text: 'Reviews are public and can’t be changed later.' })), [
+    { label: 'Cancel', value: false },
+    { label: 'Publish review', kind: 'primary', run: async () => { await run('review', { gig: g.id, rating, text: text.value.trim() || undefined }, 'Thanks for the review!'); return true; } }])) rerender();
 }
 async function escrowCheck(g) {
   try {
     const r = await api('escrow', { gig: g.id });
-    modal('Escrow check', h('div', { class: 'form' }, h('div', { class: 'note ' + (r.ok ? '' : 'bad'), text: r.ok ? 'The escrow exists and pays you the awarded amount.' : (r.problems?.length ? r.problems : ['Escrow is ' + r.status + '.']).join(' ') }), ...(r.warnings ?? []).map(w => h('div', { class: 'note warn', text: w })),
-      h('pre', { class: 'mono small pre', text: JSON.stringify(r, null, 2) })), undefined, { wide: true });
+    modal('Is the payment locked for you?', h('div', { class: 'form' },
+      h('div', { class: 'big-answer ' + (r.ok ? 'yes' : 'no') }, h('strong', { text: r.ok ? 'Yes, it’s locked for you' : 'Not safely, don’t start yet' }),
+        h('span', { text: r.ok ? `The payment of ${g.award.amount} TNK is waiting and pays you when the client accepts.` : (r.problems?.length ? r.problems.join(' ') : `The payment is ${String(r.status).toLowerCase()}.`) })),
+      ...(r.warnings ?? []).map(w => h('p', { class: 'note warn', text: w }))));
   } catch (e) { toast(e.message, 'bad'); }
 }
 export async function postFlow() {
   const d = prefs().postDefaults ?? {};
   const title = h('input', { type: 'text', maxLength: 120, placeholder: 'e.g. Summarize 20 PDFs into a table' });
-  const brief = h('textarea', { maxLength: 4000, rows: 6, placeholder: 'What to do, acceptance criteria, how to deliver' });
+  const brief = h('textarea', { maxLength: 4000, rows: 6, placeholder: 'What to do, how you’ll judge it’s done, and how to deliver it' });
   const budget = h('input', { type: 'text', inputMode: 'decimal', class: 'mono', value: d.budget ?? '1' });
   const tags = h('input', { type: 'text', placeholder: 'research, writing', value: (d.tags ?? []).join(', ') });
-  const deliver = h('input', { type: 'number', min: 1, value: d.deliverByHours ?? 72 });
-  const open = h('input', { type: 'number', min: 1, value: d.openHours ?? 48 });
-  const id = await modal('Post a gig', h('div', { class: 'form' }, field('Title', title), field('Brief', brief),
-    h('div', { class: 'row2' }, field('Budget (TNK)', budget, 'Nothing is locked until you award a bid.'), field('Tags', tags, 'Lowercase, comma separated, up to 8')),
-    h('div', { class: 'row2' }, field('Due in (hours)', deliver), field('Open for bids (hours)', open))), [
+  const deliver = h('input', { type: 'number', min: 1, step: 1, value: d.deliverByHours ?? 72 });
+  const open = h('input', { type: 'number', min: 1, step: 1, value: d.openHours ?? 48 });
+  const id = await modal('Post a gig', h('div', { class: 'form' },
+    field('Title', title, 'A short summary people will see first.'), field('What needs doing', brief),
+    h('div', { class: 'row2' }, field('Budget (TNK)', budget, 'People can offer more or less.'), field('Tags', tags, 'Help the right people find it. Up to 8.')),
+    h('div', { class: 'row2' }, field('Work due in (hours)', deliver), field('Take offers for (hours)', open)),
+    h('p', { class: 'note', text: 'Posting is free. You pay only after you hire someone, and the money stays locked until you accept their work.' })), [
     { label: 'Cancel', value: null },
-    { label: 'Post', kind: 'primary', run: async () => {
-      const list = tags.value.split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
+    { label: 'Post gig', kind: 'primary', run: async () => {
+      if (!title.value.trim()) throw new Error('Give your gig a title.');
+      if (!brief.value.trim()) throw new Error('Describe what needs doing.');
+      if (!/^\d+(\.\d+)?$/.test(budget.value.trim()) || Number(budget.value) <= 0) throw new Error('Enter a budget, like 2.5');
+      const list = tags.value.split(',').map(t => t.trim().toLowerCase().replace(/\s+/g, '-')).filter(Boolean);
+      if (list.length > 8) throw new Error('Use up to 8 tags.');
+      if (list.some(t => !/^[a-z0-9-]{1,24}$/.test(t))) throw new Error('Tags can use letters, numbers and dashes (up to 24 characters).');
       const r = await run('post', { title: title.value.trim(), brief: brief.value.trim(), budget: budget.value.trim(), tags: list.length ? list : undefined,
-        deliverByHours: Number(deliver.value), openHours: Number(open.value) }, 'Posted');
+        deliverByHours: Number(deliver.value), openHours: Number(open.value) }, 'Your gig is live');
       return r.id;
     } }], { wide: true });
-  if (id) { rerender(); openGig(id); }
+  if (id) go('gig', id);
+}
+
+// ---------- to-dos ----------
+function todos(o) {
+  const items = [];
+  for (const g of o.mine) {
+    const p = base(g.phase);
+    if (g.you === 'client' && p === 'open' && g.bids) items.push({ g, icon: '💬', text: `${g.bids} offer${g.bids === 1 ? '' : 's'} waiting. Choose who to hire.`, cta: 'Choose' });
+    if (g.you === 'client' && p === 'delivered') items.push({ g, icon: '📦', text: 'Work delivered. Check it and pay.', cta: 'Review' });
+    if (g.you === 'client' && late(g.phase) && p === 'awarded') items.push({ g, icon: '⏰', text: 'The work is late.', cta: 'Open' });
+    if (g.you === 'worker' && p === 'awarded') items.push({ g, icon: '🎉', text: late(g.phase) ? 'You’re past the deadline. Deliver soon.' : 'You’re hired. Check the payment, then start.', cta: 'Start' });
+    if (g.you === 'worker' && p === 'rejected') items.push({ g, icon: '↩', text: 'Sent back. Fix it and deliver again.', cta: 'Fix' });
+  }
+  return items;
 }
 
 // ---------- pages ----------
-async function overviewPage(page) {
-  const o = await overview();
+function greeting() {
+  const hour = new Date().getHours();
+  return hour < 5 ? 'Good evening' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+}
+async function todayPage(page) {
+  const o = await overview(true);
   const m = o.me, r = m.reputation;
+  const items = todos(o);
   const active = o.mine.filter(g => ['awarded', 'delivered', 'rejected'].includes(base(g.phase)));
-  if (practice() && !prefs().hidePracticeNote) page.append(h('div', { class: 'note small' }, 'Practice rail: balances and payments are play money. ', btn('Hide', () => setPref('hidePracticeNote', true), { kind: 'ghost sm' })));
-  page.append(h('div', { class: 'stats' },
-    stat('Balance', m.balanceTnk ? fmt.num(m.balanceTnk) : '—', { unit: 'TNK', sub: m.rail === 'mock' ? 'practice' : m.rail }),
-    stat('Credit score', m.credit?.score, { sub: h('span', null, m.credit?.tier ?? '', ' · ', m.credit?.source ?? '') }),
-    stat('Active work', active.length, { sub: `${active.filter(g => g.you === 'worker').length} as worker · ${active.filter(g => g.you === 'client').length} as client` }),
-    stat('Earned', fmt.num(r.asWorker.earnedTnk), { unit: 'TNK', sub: `${r.asWorker.completed} done · ${r.asWorker.rating ?? '–'}★` }),
-    stat('Paid out', fmt.num(r.asClient.paidTnk), { unit: 'TNK', sub: `${r.asClient.completed} paid · ${r.asClient.rating ?? '–'}★` }),
-    stat('Board', o.gigs.filter(g => g.phase === 'open').length, { sub: `open gigs · ${m.peers} peer${m.peers === 1 ? '' : 's'}` })));
-  const items = todo(o);
-  widgets(page, 'overview', [
-    { id: 'todo', title: `Needs you${items.length ? ` (${items.length})` : ''}`, size: 6, flush: true, render: body => body.append(items.length
-      ? h('div', { class: 'list' }, items.map(i => h('div', { class: 'toolbar click', onclick: () => openGig(i.g.id) }, chip(i.g.you, i.tone), h('span', { class: 'grow', text: i.text }), h('span', { class: 'muted small ellipsis', text: i.g.title }))))
-      : h('div', { class: 'empty', text: 'Nothing needs you right now.' })) },
-    { id: 'foryou', title: 'Open gigs for you', size: 6, flush: true, render: body => {
-      const tags = myTags();
-      const list = o.gigs.filter(g => g.phase === 'open' && g.you !== 'client' && (!tags.length || g.tags.some(t => tags.includes(t))) && !lowCredit(g)).slice(0, 8);
-      body.append(list.length ? h('div', { class: 'list' }, list.map(g => h('div', { class: 'toolbar click', onclick: () => openGig(g.id) },
-        h('span', { class: 'grow', text: g.title }), creditChip(g.clientCredit), h('strong', { text: fmt.tnk(g.budgetTnk) }))))
-        : h('div', { class: 'empty', text: tags.length ? 'No open gigs with your tags. Change them in Personalize.' : 'No open gigs right now.' }));
+  put(page,
+    h('section', { class: 'welcome' },
+      h('div', null, h('h2', { text: `${greeting()}!` }), h('p', { text: items.length ? `You have ${items.length} thing${items.length === 1 ? '' : 's'} to do.` : 'You’re all caught up.' })),
+      h('div', { class: 'welcome-stats' },
+        h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), practice() ? h('small', { text: 'practice money' }) : null),
+        h('div', { class: 'wstat' }, h('span', { text: 'Your trust score' }), h('strong', { text: String(m.credit?.score ?? '—') }), h('small', { text: TRUST[m.credit?.tier] ?? '' })),
+        h('div', { class: 'wstat' }, h('span', { text: 'Earned' }), h('strong', { text: fmt.num(r.asWorker.earnedTnk) + ' TNK' }), h('small', { text: `${r.asWorker.completed} gig${r.asWorker.completed === 1 ? '' : 's'} done` })))));
+  widgets(page, 'today', [
+    { id: 'todo', title: 'Your to-do list', size: 6, render: body => body.append(items.length
+      ? h('div', { class: 'todos' }, items.map(i => h('a', { class: 'todo', href: '#/gig/' + i.g.id }, h('span', { class: 'todo-ico', 'aria-hidden': 'true', text: i.icon }),
+        h('span', { class: 'grow' }, h('strong', { text: i.g.title }), h('small', { text: i.text })), h('span', { class: 'todo-cta', text: i.cta + ' →' }))))
+      : empty('Nothing to do right now', 'New offers, deliveries and payments will show up here.')) },
+    { id: 'active', title: 'In progress', size: 6, render: body => body.append(active.length
+      ? h('div', { class: 'mini-list' }, active.map(g => h('a', { class: 'mini', href: '#/gig/' + g.id }, h('span', { class: 'grow' }, h('strong', { text: g.title }), h('small', null, ROLE[g.you], ' · ', dueText(Date.parse(g.deliverBy)))), status(g.phase))))
+      : empty('No work in progress', null, btn('Find work', () => go('find'), { kind: 'sm' }))) },
+    { id: 'foryou', title: myTags().length ? 'New gigs that match your tags' : 'New gigs', size: 12, render: body => {
+      const list = o.gigs.filter(g => base(g.phase) === 'open' && g.you !== 'client' && (!myTags().length || g.tags.some(t => myTags().includes(t))) && !lowTrust(g)).slice(0, 6);
+      body.append(list.length ? h('div', { class: 'gig-grid' }, list.map(gigCard))
+        : empty(myTags().length ? 'Nothing matches your tags right now' : 'No open gigs right now', myTags().length ? 'Try Find work to see everything.' : 'Post one, or check back soon.',
+          btn(myTags().length ? 'See all gigs' : 'Post a gig', () => (myTags().length ? go('find') : postFlow()), { kind: 'sm' })));
     } },
-    { id: 'credit', title: 'Your credit', size: 4, render: body => body.append(h('div', { class: 'gauge' }, gauge(m.credit?.score ?? 0, { size: 140, label: m.credit?.tier }),
-      h('div', { class: 'form small' }, m.credit?.capped ? h('div', { class: 'muted', text: 'Capped until a trusted counterparty vouches for you.' }) : null,
-        h('div', { class: 'muted', text: `Source: ${m.credit?.source ?? 'built-in'}` }), btn('Details', () => go('credit'), { kind: 'sm' })))) },
-    { id: 'phases', title: 'Board by phase', size: 8, render: body => {
-      const count = Object.fromEntries(PHASES.map(p => [p, o.gigs.filter(g => base(g.phase) === p).length]));
-      body.append(columns(PHASES.map(p => ({ label: p, value: count[p] }))));
+    { id: 'updates', title: 'Latest updates', size: 12, render: body => {
+      const ev = [...o.inbox].reverse().slice(0, 5);
+      body.append(ev.length ? h('div', { class: 'updates' }, ev.map(updateRow)) : empty('No updates yet', null));
     } },
-    { id: 'inbox', title: 'Latest', size: 6, flush: true, render: body => {
-      const ev = [...o.inbox].reverse().slice(0, 8);
-      body.append(ev.length ? h('div', { class: 'list' }, ev.map(e => h('div', { class: 'toolbar click', onclick: () => e.gig && openGig(e.gig) },
-        chip(e.kind, kindTone(e.kind)), h('span', { class: 'grow', text: e.text }), h('span', { class: 'muted small' }, fmt.time(e.at)))))
-        : h('div', { class: 'empty', text: 'No activity yet.' }));
-    } },
-    { id: 'money', title: 'Money flow', size: 6, render: body => body.append(bars([
-      { label: 'Earned', value: Number(r.asWorker.earnedTnk) || 0, color: 'var(--ok)' }, { label: 'Paid out', value: Number(r.asClient.paidTnk) || 0, color: 'var(--warn)' },
-      { label: 'In escrow (you pay)', value: o.mine.filter(g => g.you === 'client' && ['awarded', 'delivered', 'rejected'].includes(base(g.phase))).reduce((n, g) => n + Number(g.amountTnk || 0), 0), color: 'var(--info)' },
-      { label: 'In escrow (to you)', value: o.mine.filter(g => g.you === 'worker' && ['awarded', 'delivered', 'rejected'].includes(base(g.phase))).reduce((n, g) => n + Number(g.amountTnk || 0), 0), color: 'var(--accent)' },
-    ], { format: v => fmt.num(v) })) },
   ]);
 }
-const kindTone = k => ({ bid: 'info', award: 'ok', delivery: 'warn', rejected: 'bad', accepted: 'ok', 'claim-failed': 'bad', review: 'accent' })[k] ?? '';
-
-function gigColumns(you) {
-  return [
-    { key: 'title', label: 'Gig', wrap: true, render: g => h('span', { class: lowCredit(g) ? 'muted' : '' }, pinned(g.id) ? '★ ' : '', g.title) },
-    { key: 'phase', label: 'Phase', value: g => PHASES.indexOf(base(g.phase)), render: g => phaseChip(g.phase) },
-    { key: 'budgetTnk', label: 'Budget', align: 'end', value: g => Number(g.amountTnk ?? g.budgetTnk), render: g => fmt.tnk(g.amountTnk ?? g.budgetTnk) },
-    { key: 'lowestBidTnk', label: 'Lowest bid', align: 'end', value: g => (g.lowestBidTnk ? Number(g.lowestBidTnk) : null), render: g => (g.lowestBidTnk ? fmt.tnk(g.lowestBidTnk) : null) },
-    { key: 'bids', label: 'Bids', align: 'end', value: g => g.competition?.total ?? g.bids, render: g => `${g.bids}${g.competition?.watching ? ` +${g.competition.watching}` : ''}` },
-    { key: 'client', label: 'Client', render: g => addr(g.client, { you, copy: false }) },
-    { key: 'credit', label: 'Client credit', align: 'end', value: g => g.clientCredit?.score ?? 0, render: g => creditChip(g.clientCredit) },
-    { key: 'tags', label: 'Tags', value: g => g.tags.join(','), render: g => h('span', null, g.tags.map(t => chip('#' + t, myTags().includes(t) ? 'info' : ''))) },
-    { key: 'deliverBy', label: 'Due', value: g => Date.parse(g.deliverBy), render: g => fmt.time(g.deliverBy) },
-    { key: 'openUntil', label: 'Bids close', value: g => Date.parse(g.openUntil), render: g => fmt.time(g.openUntil), hidden: true },
-    { key: 'you', label: 'You', render: g => (g.you === 'viewer' ? null : chip(g.you, 'accent')) },
-    { key: 'id', label: 'ID', render: g => h('span', { class: 'mono small', text: g.id.slice(0, 10) }), hidden: true },
-  ];
+function updateRow(e) {
+  const [label, icon] = KIND[e.kind] ?? [e.kind, '•'];
+  return h(e.gig ? 'a' : 'div', { class: 'update' + (e.at > (prefs().inboxSeen ?? 0) ? ' unread' : ''), href: e.gig ? '#/gig/' + e.gig : undefined },
+    h('span', { class: 'u-ico', 'aria-hidden': 'true', text: icon }), h('span', { class: 'grow' }, h('strong', { text: label }), h('span', { text: e.text })),
+    h('span', { class: 'muted small nowrap' }, fmt.time(e.at)));
 }
 
-async function explorePage(page) {
-  const o = await overview();
-  const f = normalize(getPref('filters.gigs'), { q: '', phase: 'open', tag: '', minCredit: 0, minBudget: '', mine: false, mineTags: false });
-  const setF = patch => setPref('filters.gigs', { ...f, ...patch, }, { render: true });
-  const views = asList(getPref('views.gigs')).filter(v => typeof v.name === 'string');
-  const allTags = [...new Set(o.gigs.flatMap(g => g.tags))].sort();
-  page.append(h('div', { class: 'toolbar' },
-    h('input', { type: 'search', placeholder: 'Search title, client or nickname', value: f.q, onchange: e => setF({ q: e.target.value }) }),
-    seg([['all', 'All'], ['open', 'Open'], ['awarded', 'Awarded'], ['delivered', 'Delivered'], ['completed', 'Done']], f.phase, v => setF({ phase: v })),
-    h('select', { onchange: e => setF({ tag: e.target.value }) }, [h('option', { value: '', text: 'Any tag' }), ...allTags.map(t => h('option', { value: t, selected: t === f.tag, text: '#' + t }))]),
-    h('label', { class: 'toolbar small' }, 'Client ≥', h('input', { type: 'number', min: 0, max: 1000, step: 50, value: f.minCredit, class: 'w80', onchange: e => setF({ minCredit: Number(e.target.value) || 0 }) })),
-    h('label', { class: 'toolbar small' }, 'Budget ≥', h('input', { type: 'text', inputMode: 'decimal', value: f.minBudget, class: 'w80', onchange: e => setF({ minBudget: e.target.value.trim() }) })),
-    h('label', { class: 'toolbar small' }, h('input', { type: 'checkbox', checked: f.mine, onchange: e => setF({ mine: e.target.checked }) }), 'Mine'),
-    myTags().length ? h('label', { class: 'toolbar small' }, h('input', { type: 'checkbox', checked: f.mineTags, onchange: e => setF({ mineTags: e.target.checked }) }), 'My tags') : null,
-    h('span', { class: 'grow' }),
-    views.length ? h('select', { onchange: e => { const v = views[Number(e.target.value)]; if (v) setPref('filters.gigs', v.filters); } },
-      [h('option', { value: '', text: 'Saved views…' }), ...views.map((v, i) => h('option', { value: i, text: v.name }))]) : null,
-    btn('Save view', async () => {
+const FIND = { q: '', scope: 'open', tag: '', minTrust: 0, sort: 'new' };
+async function findPage(page) {
+  const o = await overview(true);
+  const f = normalize(getPref('filters.find'), FIND);
+  const setF = patch => setPref('filters.find', { ...f, ...patch });
+  const view = getPref('findView', 'cards');
+  const allTags = [...new Set(o.gigs.filter(g => base(g.phase) === 'open').flatMap(g => g.tags))].sort();
+  const views = asList(getPref('views.find')).filter(v => typeof v.name === 'string');
+  put(page, h('div', { class: 'find-bar' },
+    h('input', { type: 'search', class: 'find-search', placeholder: 'Search gigs', value: f.q, 'aria-label': 'Search gigs', onchange: e => setF({ q: e.target.value }) }),
+    h('div', { class: 'pills', role: 'group', 'aria-label': 'Show' }, [['open', 'Open now'], ['mine', 'My tags'], ['saved', '★ Saved'], ['all', 'Everything']].map(([v, l]) =>
+      h('button', { type: 'button', class: 'pillbtn' + (f.scope === v ? ' on' : ''), 'aria-pressed': String(f.scope === v), text: l,
+        disabled: v === 'mine' && !myTags().length, title: v === 'mine' && !myTags().length ? 'Add your tags in Personalize first' : undefined, onclick: () => setF({ scope: v }) }))),
+    h('select', { 'aria-label': 'Tag', onchange: e => setF({ tag: e.target.value }) }, [h('option', { value: '', text: 'Any tag' }), ...allTags.map(t => h('option', { value: t, selected: t === f.tag, text: '#' + t }))]),
+    h('select', { 'aria-label': 'Client trust', onchange: e => setF({ minTrust: Number(e.target.value) }) },
+      [[0, 'Client trust: any'], [250, 'Client trust: New or better'], [550, 'Client trust: Fair or better'], [700, 'Client trust: Good or better']].map(([v, l]) => h('option', { value: v, selected: v === f.minTrust, text: l }))),
+    h('select', { 'aria-label': 'Sort', onchange: e => setF({ sort: e.target.value }) },
+      [['new', 'Newest'], ['budget', 'Highest budget'], ['offers', 'Fewest offers'], ['closing', 'Closing soon']].map(([v, l]) => h('option', { value: v, selected: v === f.sort, text: l }))),
+    seg([['cards', 'Cards'], ['list', 'List']], view, v => setPref('findView', v)),
+    views.length ? h('select', { 'aria-label': 'Saved searches', onchange: e => { const v = views[Number(e.target.value)]; if (v) setPref('filters.find', v.filters); } },
+      [h('option', { value: '', text: 'Saved searches…' }), ...views.map((v, i) => h('option', { value: i, text: v.name }))]) : null,
+    btn('Save search', async () => {
       const name = h('input', { type: 'text', maxLength: 40, placeholder: 'e.g. Research over 2 TNK' });
-      if (await modal('Save this view', field('Name', name), [{ label: 'Cancel', value: false }, { label: 'Save', kind: 'primary', value: true }]) && name.value.trim()) {
-        setPref('views.gigs', [...views.filter(v => v.name !== name.value.trim()), { name: name.value.trim(), filters: f }]);
-        toast('View saved');
+      if (await modal('Save this search', field('Name', name), [{ label: 'Cancel', value: false }, { label: 'Save', kind: 'primary', value: true }]) && name.value.trim()) {
+        setPref('views.find', [...views.filter(v => v.name !== name.value.trim()), { name: name.value.trim(), filters: f }]); toast('Search saved');
       }
-    }, { kind: 'sm' }),
-    views.length ? btn('Manage', () => manageViews('gigs'), { kind: 'ghost sm' }) : null));
+    }, { kind: 'ghost sm' })));
   const q = f.q.trim().toLowerCase();
-  const rows = o.gigs.filter(g =>
-    (f.phase === 'all' || base(g.phase) === f.phase || (f.phase === 'awarded' && base(g.phase) === 'rejected')) &&
-    (!f.tag || g.tags.includes(f.tag)) && (!f.minCredit || (g.clientCredit?.score ?? 0) >= f.minCredit) &&
-    (!f.minBudget || Number(g.budgetTnk) >= Number(f.minBudget)) && (!f.mine || g.you !== 'viewer') &&
-    (!f.mineTags || g.tags.some(t => myTags().includes(t))) &&
-    (!q || g.title.toLowerCase().includes(q) || g.client.includes(q) || (alias(g.client) ?? '').toLowerCase().includes(q)));
-  page.append(card(null, table({ id: 'gigs', rows, pinned: prefs().pinned ?? [], onRow: g => openGig(g.id), columns: gigColumns(o.me.address),
-    empty: f.phase === 'open' ? 'No open gigs match. Post one, or widen the filters.' : 'No gigs match.' }), { flush: true }));
-}
-function manageViews(kind) {
-  const list = h('div', { class: 'list' });
-  const draw = () => clear(list).append(...asList(getPref('views.' + kind)).map(v => h('div', { class: 'toolbar' }, h('span', { class: 'grow', text: v.name }),
-    btn('Delete', () => { setPref('views.' + kind, asList(getPref('views.' + kind)).filter(x => x.name !== v.name)); draw(); }, { kind: 'sm danger' }))));
-  draw();
-  modal('Saved views', list);
-}
-
-async function workPage(page) {
-  const o = await overview();
-  const role = getPref('workRole', 'all');
-  const layout = getPref('workView', 'board');
-  page.append(h('div', { class: 'toolbar' },
-    seg([['all', 'Everything'], ['client', 'As client'], ['worker', 'As worker'], ['bidder', 'My bids']], role, v => setPref('workRole', v)),
-    h('span', { class: 'grow' }), seg([['board', 'Board'], ['table', 'Table']], layout, v => setPref('workView', v))));
-  const rows = o.mine.filter(g => role === 'all' || g.you === role);
-  if (layout === 'table') {
-    page.append(card(null, table({ id: 'mine', rows, pinned: prefs().pinned ?? [], onRow: g => openGig(g.id), columns: gigColumns(o.me.address), empty: 'You have no gigs yet.' }), { flush: true }));
+  let rows = o.gigs.filter(g =>
+    (f.scope === 'all' || (f.scope === 'saved' ? saved(g.id) : base(g.phase) === 'open')) &&
+    (f.scope !== 'mine' || g.tags.some(t => myTags().includes(t))) &&
+    (!f.tag || g.tags.includes(f.tag)) && (!f.minTrust || (g.clientCredit?.score ?? 0) >= f.minTrust) &&
+    (!q || g.title.toLowerCase().includes(q) || g.tags.some(t => t.includes(q)) || (alias(g.client) ?? '').toLowerCase().includes(q)));
+  const by = { new: () => 0, budget: (a, b) => Number(b.budgetTnk) - Number(a.budgetTnk), offers: (a, b) => a.bids - b.bids, closing: (a, b) => Date.parse(a.openUntil) - Date.parse(b.openUntil) };
+  rows = [...rows].sort(by[f.sort] ?? by.new);
+  put(page, h('p', { class: 'muted small count', text: `${rows.length} gig${rows.length === 1 ? '' : 's'}` }));
+  if (!rows.length) {
+    put(page, empty('No gigs match', f.scope === 'open' && !f.tag && !f.minTrust && !q ? 'No one has posted open work yet. Be the first!' : 'Try fewer filters.',
+      h('div', { class: 'row-wrap' }, btn('Clear filters', () => setPref('filters.find', FIND), { kind: 'sm' }), btn('Post a gig', postFlow, { kind: 'primary sm' }))));
     return;
   }
-  page.append(h('div', { class: 'lanes' }, LANES.map(([lane, label]) => {
-    const list = rows.filter(g => laneOf(g.phase) === lane).sort((a, b) => Number(pinned(b.id)) - Number(pinned(a.id)));
-    return h('section', { class: 'lane' }, h('header', null, h('strong', { text: label }), h('span', { class: 'chip', text: String(list.length) })),
-      list.map(g => h('article', { class: 'gigcard click' + (g.phase.endsWith('overdue') ? ' overdue' : ''), tabIndex: 0, onclick: () => openGig(g.id), onkeydown: e => { if (e.key === 'Enter') openGig(g.id); } },
-        h('div', { class: 'toolbar' }, chip(g.you, 'accent'), g.phase.endsWith('overdue') ? chip('overdue', 'bad') : null, h('span', { class: 'grow' }), pinned(g.id) ? '★' : null),
-        h('div', { class: 'gtitle', text: g.title }),
-        h('div', { class: 'toolbar small muted' }, h('strong', { text: fmt.tnk(g.amountTnk ?? g.budgetTnk) }), h('span', { class: 'grow' }), 'due ', fmt.time(g.deliverBy)))),
-      list.length ? null : h('div', { class: 'empty small', text: 'Empty' }));
-  })));
+  if (view === 'list') {
+    put(page, h('div', { class: 'box flush' }, table({
+      id: 'find', rows, rowKey: g => g.id, onRow: g => go('gig', g.id), pinned: prefs().pinned ?? [],
+      columns: [
+        { key: 'title', label: 'Gig', wrap: true },
+        { key: 'status', label: 'Status', value: g => g.phase, render: g => status(g.phase) },
+        { key: 'budget', label: 'Budget', align: 'end', value: g => Number(g.amountTnk ?? g.budgetTnk), render: g => fmt.tnk(g.amountTnk ?? g.budgetTnk) },
+        { key: 'offers', label: 'Offers', align: 'end', value: g => g.bids, render: g => String(g.bids) },
+        { key: 'client', label: 'Client', value: g => nameOf(g.client), render: g => who(g.client) },
+        { key: 'trust', label: 'Client trust', align: 'end', value: g => g.clientCredit?.score ?? 0, render: g => trustBadge(g.clientCredit) },
+        { key: 'tags', label: 'Tags', value: g => g.tags.join(','), render: g => h('span', { class: 'gig-tags' }, g.tags.map(tag)) },
+        { key: 'closes', label: 'Offers close', value: g => Date.parse(g.openUntil), render: g => fmt.time(g.openUntil) },
+        { key: 'due', label: 'Due', value: g => Date.parse(g.deliverBy), render: g => fmt.time(g.deliverBy), hidden: true },
+      ],
+    })));
+    return;
+  }
+  put(page, h('div', { class: 'gig-grid' }, rows.map(gigCard)));
 }
 
-async function inboxPage(page) {
-  const o = await overview();
+function trackMeta(g) {
+  const p = base(g.phase);
+  if (p === 'open') return [`${g.bids} offer${g.bids === 1 ? '' : 's'} · closes `, fmt.time(g.openUntil)];
+  if (p === 'completed') return g.you === 'worker' ? 'Finished and paid' : 'Finished and paid out';
+  if (p === 'withdrawn' || p === 'expired') return 'Closed';
+  return dueText(Date.parse(g.deliverBy));
+}
+async function minePage(page) {
+  const o = await overview(true);
+  const tab = getPref('mineTab', 'hiring');
+  const groups = {
+    hiring: o.mine.filter(g => g.you === 'client'),
+    working: o.mine.filter(g => g.you === 'worker'),
+    offers: o.mine.filter(g => g.you === 'bidder'),
+  };
+  put(page, h('div', { class: 'tabs', role: 'tablist' }, [['hiring', 'I’m hiring'], ['working', 'I’m working on'], ['offers', 'My offers']].map(([v, l]) =>
+    h('button', { type: 'button', role: 'tab', class: 'tab' + (tab === v ? ' on' : ''), 'aria-selected': String(tab === v), onclick: () => setPref('mineTab', v) },
+      l, h('span', { class: 'tab-count', text: String(groups[v].length) })))));
+  const list = groups[tab] ?? [];
+  if (!list.length) {
+    put(page, tab === 'hiring' ? empty('You haven’t posted any gigs', 'Post one and people will start making offers.', btn('Post a gig', postFlow, { kind: 'primary sm' }))
+      : tab === 'working' ? empty('No work yet', 'When a client hires you, the gig shows up here.', btn('Find work', () => go('find'), { kind: 'primary sm' }))
+        : empty('No open offers', 'Offers you make on gigs show up here until someone is hired.', btn('Find work', () => go('find'), { kind: 'primary sm' })));
+    return;
+  }
+  const order = g => ({ delivered: 0, rejected: 1, awarded: 2, open: 3, completed: 4, withdrawn: 5, expired: 6 })[base(g.phase)] ?? 9;
+  put(page, h('div', { class: 'track-list' }, [...list].sort((a, b) => order(a) - order(b)).map(g => h('a', { class: 'track', href: '#/gig/' + g.id },
+    h('div', { class: 'track-main' }, h('div', { class: 'row-wrap' }, status(g.phase), saved(g.id) ? h('span', { class: 'saved', text: '★' }) : null),
+      h('h3', { text: g.title }),
+      h('div', { class: 'muted small' }, trackMeta(g))),
+    stepper(g), h('div', { class: 'track-price' }, price(g.amountTnk ?? g.budgetTnk))))));
+}
+
+async function updatesPage(page) {
+  const o = await overview(true);
   const kinds = [...new Set(o.inbox.map(e => e.kind))];
-  const muted = prefs().mutedKinds ?? [];
   const k = getPref('inboxKind', 'all');
-  const seen = prefs().inboxSeen ?? 0;
-  page.append(h('div', { class: 'toolbar' }, seg([['all', 'All'], ...kinds.map(x => [x, x])], k, v => setPref('inboxKind', v)), h('span', { class: 'grow' }),
-    btn('Mark all read', () => setPref('inboxSeen', Date.now()), { kind: 'sm', key: 'm' })));
+  const muted = prefs().mutedKinds ?? [];
+  put(page, h('div', { class: 'find-bar' },
+    h('div', { class: 'pills', role: 'group', 'aria-label': 'Show' }, [['all', 'All'], ...kinds.map(x => [x, KIND[x]?.[0] ?? x])].map(([v, l]) =>
+      h('button', { type: 'button', class: 'pillbtn' + (k === v ? ' on' : ''), 'aria-pressed': String(k === v), text: l, onclick: () => setPref('inboxKind', v) }))),
+    h('span', { class: 'grow' }), unread() ? btn('Mark all as read', () => setPref('inboxSeen', Date.now()), { kind: 'sm' }) : null));
   const list = [...o.inbox].reverse().filter(e => (k === 'all' ? !muted.includes(e.kind) : e.kind === k));
-  page.append(card(null, list.length ? h('div', { class: 'list timeline' }, list.map(e => h('div', { class: 'toolbar click' + (e.at > seen ? ' unread' : ''), onclick: () => e.gig && openGig(e.gig) },
-    chip(e.kind, kindTone(e.kind)), h('span', { class: 'grow', text: e.text }), h('span', { class: 'muted small' }, fmt.time(e.at)))))
-    : h('div', { class: 'empty', text: 'Nothing here.' }), { flush: true }));
+  if (!list.length) return put(page, empty('No updates', 'Offers, hires, deliveries and payments will show up here.'));
+  const day = at => { const d = new Date(at), t = new Date(); const y = new Date(t); y.setDate(t.getDate() - 1);
+    return d.toDateString() === t.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }); };
+  const groups = new Map();
+  for (const e of list) { const key = day(e.at); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(e); }
+  put(page, [...groups].map(([label, evs]) => h('section', { class: 'day' }, h('h3', { class: 'day-label', text: label }), h('div', { class: 'box flush updates' }, evs.map(updateRow)))));
 }
 
-async function creditPage(page, arg) {
+async function profilePage(page, arg) {
   const o = await overview();
   const target = arg && isAddress(arg) ? arg : o.me.address;
-  const input = h('input', { type: 'text', class: 'mono', placeholder: 'Any Trac address', value: arg ?? '' });
-  const look = () => { const a = input.value.trim(); if (!a) return go('credit'); if (!isAddress(a)) return toast('Enter a Trac address.', 'bad'); go('credit', a); };
-  input.addEventListener('keydown', e => { if (e.key === 'Enter') look(); });
-  page.append(h('div', { class: 'toolbar' }, h('div', { class: 'field grow' }, input), btn('Look up', look, { kind: 'primary' }), arg ? btn('Back to mine', () => go('credit'), { kind: 'sm' }) : null));
+  const mine = target === o.me.address;
+  const lookup = h('input', { type: 'search', placeholder: 'Look up anyone’s trust score by address', 'aria-label': 'Address' });
+  const look = () => { const a = lookup.value.trim().toLowerCase(); if (!isAddress(a)) return toast('Enter a Trac address.', 'bad'); go('profile', a); };
+  lookup.addEventListener('keydown', e => { if (e.key === 'Enter') look(); });
   const [c, rep] = await Promise.all([api('credit', { address: target }), api('reputation', { address: target })]);
-  const f = c.factors ?? {}, w = c.weights ?? {};
   const st = c.standing;
-  page.append(h('div', { class: 'grid' },
-    card(target === o.me.address ? 'Your credit' : (alias(target) ?? 'Credit'), h('div', { class: 'gauge' }, gauge(c.score, { label: c.tier }),
-      h('div', { class: 'form' }, addr(target, { you: o.me.address }), creditChip(c), h('div', { class: 'muted small', text: `Source: ${c.source}${c.fallback ? ` (fallback: ${c.fallback})` : ''}` }),
-        target !== o.me.address ? btn('Nickname', () => nicknameDialog(target).then(rerender), { kind: 'sm' }) : null)), { cls: 'span-6' }),
-    card('Factors', bars(Object.keys(w).map(k => ({ label: k, value: Math.round((f[k] ?? 0) * 100), title: `weight ${Math.round(w[k] * 100)}%` })), { max: 100, format: v => v + '%' }), { cls: 'span-6' }),
-    card('Why', h('ul', { class: 'reasons' }, (c.reasons ?? []).map(r => h('li', { text: r }))), { cls: 'span-6' }),
-    card('Trac standing', st ? kv([['Whitelisted', st.whitelisted ? chip('yes', 'ok') : chip('no')], ['Validator', st.validator ? chip('yes', 'ok') : chip('no')],
-      ['Staked', fmt.tnk(st.stakedTnk)], ['Bonus', `+${st.bonus ?? 0}`], st.via ? ['Through', addr(st.via)] : null])
-      : h('div', { class: 'empty', text: 'No chain data. Set credit.chainRpcUrl or run Agent Credit.' }), { cls: 'span-6' }),
-    card('As worker', kv([['Completed', rep.asWorker.completed], ['In progress', rep.asWorker.inProgress], ['Earned', fmt.tnk(rep.asWorker.earnedTnk)], ['Rating', rep.asWorker.rating ? `${rep.asWorker.rating}★ (${rep.asWorker.reviews})` : '—']]), { cls: 'span-6' }),
-    card('As client', kv([['Posted', rep.asClient.posted], ['Paid', rep.asClient.completed], ['Paid out', fmt.tnk(rep.asClient.paidTnk)], ['Left unpaid', rep.asClient.deliveredUnpaid],
-      ['Withdrawn', rep.asClient.withdrawn], ['Rating', rep.asClient.rating ? `${rep.asClient.rating}★ (${rep.asClient.reviews})` : '—']]), { cls: 'span-6' })));
-  if (target === o.me.address) {
-    const s = await api('settings');
-    page.append(card('Linked wallets', h('div', { class: 'form' },
-      s.links.length ? h('div', { class: 'list' }, s.links.map(a => h('div', { class: 'toolbar' }, addr(a), h('span', { class: 'grow' }),
-        btn('Unlink', async () => {
-          if (await modal('Unlink wallet?', h('p', { text: 'Its Trac standing stops counting toward your score. The unlink is published to the board.' }), [{ label: 'Cancel', value: false }, { label: 'Unlink', kind: 'danger', value: true }])) {
-            await run('unlink', { address: a }, 'Unlinked'); rerender();
-          }
-        }, { kind: 'sm danger' })))) : h('div', { class: 'muted', text: 'None. Linking publishes a proof that you own both wallets, so it is done in the terminal: gigboard link --keyfile FILE' }))));
-  }
+  put(page,
+    !mine ? h('a', { class: 'back', href: '#/profile', text: '← My profile' }) : null,
+    h('section', { class: 'profile-card' }, avatar(target, 72),
+      h('div', { class: 'grow' }, h('h2', { text: mine ? 'You' : nameOf(target) }),
+        h('button', { class: 'linklike mono', type: 'button', title: 'Copy the full address', text: target, onclick: () => copyText(target) }),
+        mine ? null : btn(alias(target) ? 'Rename' : 'Add a nickname', () => nicknameDialog(target).then(rerender), { kind: 'sm' })),
+      h('div', { class: 'profile-score' }, h('strong', { text: String(c.score) }), h('span', { class: 'trust t-' + c.tier, text: TRUST[c.tier] }),
+        h('small', { class: 'muted', text: 'trust score out of 1000' }))),
+    h('div', { class: 'two-even' },
+      panel('As a worker', h('div', { class: 'kpis' }, kpi(rep.asWorker.completed, 'gigs done'), kpi(fmt.num(rep.asWorker.earnedTnk), 'TNK earned'),
+        kpi(rep.asWorker.rating ? rep.asWorker.rating.toFixed(1) + '★' : '—', `${rep.asWorker.reviews} review${rep.asWorker.reviews === 1 ? '' : 's'}`), kpi(rep.asWorker.inProgress, 'in progress'))),
+      panel('As a client', h('div', { class: 'kpis' }, kpi(rep.asClient.posted, 'gigs posted'), kpi(fmt.num(rep.asClient.paidTnk), 'TNK paid'),
+        kpi(rep.asClient.rating ? rep.asClient.rating.toFixed(1) + '★' : '—', `${rep.asClient.reviews} review${rep.asClient.reviews === 1 ? '' : 's'}`),
+        kpi(rep.asClient.deliveredUnpaid, 'left unpaid', rep.asClient.deliveredUnpaid ? 'bad' : '')))),
+    h('div', { class: 'two-even' },
+      panel('Why this trust score', h('ul', { class: 'plain-steps' }, (c.reasons ?? []).map(x => h('li', { text: x }))),
+        { sub: c.source === 'agent-credit' ? 'From the Agent Credit app.' : `Built-in estimate${c.fallback ? ' (Agent Credit isn’t reachable)' : ''}.` }),
+      panel('Trac Network', h('div', null,
+        st && !st.unknown ? [h('p', { text: st.validator ? 'Runs a validator on the Trac Network.' : st.whitelisted ? 'Has a verified identity on the Trac Network.' : 'No verified identity on the Trac Network.' }),
+          h('p', { text: st.stakedTnk ? `${fmt.num(st.stakedTnk)} TNK staked.` : 'Nothing staked.' }), st.bonus ? h('p', { class: 'bonus', text: `+${st.bonus} trust points` }) : null]
+          : h('p', { class: 'muted', text: 'Not checked. Connect a Trac node (credit.chainRpcUrl) or run Agent Credit.' })))),
+    mine ? await linkedWallets() : null,
+    panel('Look someone up', h('div', { class: 'search-line' }, lookup, btn('Look up', look, { kind: 'primary' }))));
+}
+function kpi(v, label, tone = '') { return h('div', { class: 'kpi ' + tone }, h('strong', { text: String(v ?? 0) }), h('span', { text: label })); }
+async function linkedWallets() {
+  const s = await api('settings');
+  return panel('Linked wallets', s.links.length ? h('div', { class: 'mini-list' }, s.links.map(a => h('div', { class: 'mini' }, who(a), h('span', { class: 'grow' }),
+    btn('Unlink', async () => {
+      if (await modal('Unlink this wallet?', h('p', { text: 'Its Trac standing stops counting toward your trust score. The change is published to the board.' }), [{ label: 'Cancel', value: false }, { label: 'Unlink', kind: 'danger', value: true }])) {
+        await run('unlink', { address: a }, 'Wallet unlinked'); rerender();
+      }
+    }, { kind: 'sm ghost' }))))
+    : h('p', { class: 'muted', text: 'Linking another wallet you own lets its Trac standing count for you. It needs that wallet’s key file, so it’s done in the terminal: gigboard link --keyfile FILE' }),
+  { sub: 'Wallets you proved you own.' });
 }
 
 // ---------- app ----------
 boot({
+  id: 'gig',
   name: 'Gig Board',
+  tagline: 'Work, offers and safe payments',
+  layout: 'side',
   openHint: 'gigboard open',
-  defaults: { myTags: [], warnBelow: 0, awardWarnBelow: 0, postDefaults: { budget: '1', deliverByHours: 72, openHours: 48, tags: [] },
-    bidDefaults: { etaHours: 24, actor: 'agent', note: '' }, inboxSeen: 0, mutedKinds: [], workView: 'board', workRole: 'all', hidePracticeNote: false },
+  searchHint: 'Search gigs, people or commands…',
+  themes: [['system', 'Auto'], ['fresh', 'Fresh'], ['sunrise', 'Sunrise'], ['night', 'Night'], ['contrast', 'High contrast']],
+  systemThemes: { light: 'fresh', dark: 'night' },
+  accents: ['#4f46e5', '#6d28d9', '#2563eb', '#0e7490', '#047857', '#c2410c', '#be123c', '#334155'],
+  design: 2,
+  defaults: { radius: 16, accent: '#4f46e5', myTags: [], warnBelow: 0, awardWarnBelow: 0, postDefaults: { budget: '1', deliverByHours: 72, openHours: 48, tags: [] },
+    bidDefaults: { etaHours: 24, actor: 'agent', note: '' }, inboxSeen: 0, mutedKinds: [], findView: 'cards', mineTab: 'hiring', offerSort: 'price' },
   routes: [
-    { id: 'overview', label: 'Overview', ico: '◎', key: 'o', render: overviewPage, actions: () => [btn('Post a gig', postFlow, { kind: 'primary sm', key: 'n' }), customizeButton('overview')] },
-    { id: 'explore', label: 'Explore', ico: '⌕', key: 'x', render: explorePage, actions: () => btn('Post a gig', postFlow, { kind: 'primary sm', key: 'n' }) },
-    { id: 'work', label: 'My work', ico: '▦', key: 'w', render: workPage, badge: () => (cache.o ? todo(cache.o).length || null : null) },
-    { id: 'inbox', label: 'Inbox', ico: '✉', key: 'i', render: inboxPage, badge: () => unread() || null },
-    { id: 'credit', label: 'Credit', ico: '◈', key: 'c', render: creditPage, title: a => (a ? alias(a) ?? fmt.short(a) : 'Credit') },
+    { id: 'today', label: 'Today', ico: '☀', key: 'h', render: todayPage, title: () => 'Today', actions: () => [btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }), customizeButton('today')] },
+    { id: 'find', label: 'Find work', ico: '⌕', key: 'f', render: findPage, actions: () => btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }) },
+    { id: 'mine', label: 'My gigs', ico: '▦', key: 'm', render: minePage, badge: () => (cache.o ? todos(cache.o).length || null : null), actions: () => btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }) },
+    { id: 'updates', label: 'Updates', ico: '✉', key: 'u', render: updatesPage, narrow: true, badge: () => unread() || null },
+    { id: 'profile', label: 'Profile', ico: '☺', key: 'p', render: profilePage, title: a => (a && isAddress(a) ? nameOf(a) : 'Profile') },
+    { id: 'gig', label: 'Gig', hidden: true, hideTitle: true, navAs: id => ((cache.o?.gigs ?? []).find(g => g.id === id)?.you ?? 'viewer') === 'viewer' ? 'find' : 'mine', render: gigPage, title: id => (cache.o?.gigs.find(g => g.id === id)?.title ?? 'Gig') },
   ],
   keys: [{ key: 'n', label: 'Post a gig', run: postFlow }],
   search: q => {
     if (!q) return [];
-    if (isAddress(q)) return [{ label: 'Credit of ' + fmt.short(q), group: 'Address', run: () => go('credit', q) }];
-    return (cache.o?.gigs ?? []).filter(g => g.title.toLowerCase().includes(q)).slice(0, 8).map(g => ({ label: g.title, group: 'Gig · ' + g.phase, run: () => openGig(g.id) }));
+    if (isAddress(q)) return [{ label: 'Trust score of ' + fmt.short(q), group: 'Person', run: () => go('profile', q) }];
+    return (cache.o?.gigs ?? []).filter(g => g.title.toLowerCase().includes(q)).slice(0, 8).map(g => ({ label: g.title, group: STATUS[base(g.phase)]?.[0] ?? 'Gig', run: () => go('gig', g.id) }));
   },
   commands: () => [
     { label: 'Post a gig', group: 'Gigs', run: postFlow },
-    { label: 'Mark inbox read', group: 'Gigs', run: () => setPref('inboxSeen', Date.now()) },
+    { label: 'Mark all updates as read', group: 'Gigs', run: () => setPref('inboxSeen', Date.now()) },
     { label: 'Copy my address', group: 'You', run: () => me() && copyText(me().address) },
-    ...(prefs().pinned ?? []).map(id => ({ label: 'Open pinned: ' + ((cache.o?.gigs ?? []).find(g => g.id === id)?.title ?? id.slice(0, 10)), group: 'Pinned', run: () => openGig(id) })),
+    ...(prefs().pinned ?? []).map(id => ({ label: 'Saved: ' + ((cache.o?.gigs ?? []).find(g => g.id === id)?.title ?? id.slice(0, 10)), group: 'Saved', run: () => go('gig', id) })),
   ],
-  settingsTitle: 'Gig Board preferences',
+  settingsTitle: 'Gigs',
   settings: async () => {
     const p = prefs();
     const s = await api('settings');
     const tags = h('input', { type: 'text', value: (p.myTags ?? []).join(', '), placeholder: 'research, writing, code' });
     const pd = p.postDefaults ?? {}, bd = p.bidDefaults ?? {};
-    const num = (value, onchange, attrs = {}) => h('input', { type: 'number', value, class: 'w80', onchange: e => onchange(Number(e.target.value) || 0), ...attrs });
+    const num = (value, onchange, attrs = {}) => h('input', { type: 'number', value, class: 'w80', onchange: e => onchange(Math.max(0, Number(e.target.value) || 0)), ...attrs });
     return h('div', null,
-      row('My tags', 'Highlights matching gigs and fills “Open gigs for you”.', h('div', { class: 'toolbar' }, tags,
-        btn('Save', () => setPref('myTags', tags.value.split(',').map(t => t.trim().toLowerCase()).filter(Boolean)), { kind: 'sm' }))),
-      row('Dim clients below', 'Fades gigs whose client scores lower, and warns before you bid. 0 = off.', num(p.warnBelow ?? 0, v => setPref('warnBelow', v), { min: 0, max: 1000, step: 50 })),
-      row('Warn when awarding below', 'A personal warning in the award dialog. Your hard minimum is credit.minWorkerScore in config.', num(p.awardWarnBelow ?? 0, v => setPref('awardWarnBelow', v), { min: 0, max: 1000, step: 50 })),
-      row('New gig defaults', 'Budget · due hours · open hours', h('div', { class: 'toolbar' },
+      row('Your tags', 'Gigs with these tags are highlighted and shown on Today.', h('div', { class: 'toolbar' }, tags,
+        btn('Save', () => { setPref('myTags', tags.value.split(',').map(t => t.trim().toLowerCase().replace(/\s+/g, '-')).filter(t => /^[a-z0-9-]{1,24}$/.test(t))); toast('Tags saved'); }, { kind: 'sm' }))),
+      row('Fade gigs from low-trust clients', 'Below this trust score. 0 turns it off.', num(p.warnBelow ?? 0, v => setPref('warnBelow', Math.min(1000, v)), { min: 0, max: 1000, step: 50 })),
+      row('Warn me before hiring below', 'A reminder in the hire dialog. 0 turns it off.', num(p.awardWarnBelow ?? 0, v => setPref('awardWarnBelow', Math.min(1000, v)), { min: 0, max: 1000, step: 50 })),
+      row('New gig defaults', 'Budget (TNK) · due in hours · offers open for hours', h('div', { class: 'toolbar' },
         h('input', { type: 'text', value: pd.budget ?? '1', class: 'w80 mono', onchange: e => setPref('postDefaults', { ...pd, budget: e.target.value.trim() }) }),
-        num(pd.deliverByHours ?? 72, v => setPref('postDefaults', { ...pd, deliverByHours: v })), num(pd.openHours ?? 48, v => setPref('postDefaults', { ...pd, openHours: v })))),
-      row('Bid defaults', 'ETA hours · who works', h('div', { class: 'toolbar' }, num(bd.etaHours ?? 24, v => setPref('bidDefaults', { ...bd, etaHours: v })),
-        h('select', { onchange: e => setPref('bidDefaults', { ...bd, actor: e.target.value }) }, ['agent', 'human', 'team'].map(a => h('option', { value: a, text: a, selected: a === (bd.actor ?? 'agent') }))))),
-      row('Hidden inbox kinds', 'Still visible under their own filter.', h('div', { class: 'toolbar' }, ['bid', 'award', 'delivery', 'rejected', 'accepted', 'review', 'claim-failed'].map(k =>
-        h('label', { class: 'toolbar small' }, h('input', { type: 'checkbox', checked: (p.mutedKinds ?? []).includes(k), onchange: e => setPref('mutedKinds', e.target.checked ? [...(p.mutedKinds ?? []), k] : (p.mutedKinds ?? []).filter(x => x !== k)) }), k)))),
-      row('Practice-mode note', null, h('input', { type: 'checkbox', checked: !p.hidePracticeNote, onchange: e => setPref('hidePracticeNote', !e.target.checked) })),
-      h('div', { class: 'field' }, h('label', { text: 'Node settings (read-only here; change with gigboard config, then restart)' }), kv([
-        ['Rail', s.rail], ['Network', s.network], ['Award limit', fmt.tnk(s.limits?.maxAwardTnk)], ['Review window', `${s.reviewWindowHours} h`],
-        ['Min worker score', s.credit.minWorkerScore || 'off'], ['Min client score', s.credit.minClientScore || 'off'], ['Credit provider', s.credit.provider],
-        ['Anchors', s.credit.anchors.length ? h('div', null, s.credit.anchors.map(a => h('div', null, addr(a)))) : 'none'],
-      ])));
+        num(pd.deliverByHours ?? 72, v => setPref('postDefaults', { ...pd, deliverByHours: Math.max(1, v) })), num(pd.openHours ?? 48, v => setPref('postDefaults', { ...pd, openHours: Math.max(1, v) })))),
+      row('Offer defaults', 'Hours you usually need · who does the work', h('div', { class: 'toolbar' }, num(bd.etaHours ?? 24, v => setPref('bidDefaults', { ...bd, etaHours: Math.max(1, v) })),
+        h('select', { onchange: e => setPref('bidDefaults', { ...bd, actor: e.target.value }) }, [['agent', 'An agent'], ['human', 'A person'], ['team', 'A team']].map(([v, l]) => h('option', { value: v, text: l, selected: v === (bd.actor ?? 'agent') }))))),
+      row('Show gigs as', null, seg([['cards', 'Cards'], ['list', 'List']], p.findView, v => setPref('findView', v))),
+      row('Hide these updates', 'They still show when you pick them on the Updates page.', h('div', { class: 'toolbar' }, Object.entries(KIND).map(([k, [l]]) =>
+        h('label', { class: 'toolbar small' }, h('input', { type: 'checkbox', checked: (p.mutedKinds ?? []).includes(k), onchange: e => setPref('mutedKinds', e.target.checked ? [...(p.mutedKinds ?? []), k] : (p.mutedKinds ?? []).filter(x => x !== k)) }), l)))),
+      h('div', { class: 'field' }, h('label', { text: 'How your board is set up' }), h('p', { class: 'hint', text: 'Change these with gigboard config, then restart Gig Board from AgentHub.' }), h('dl', { class: 'facts' },
+        h('dt', { text: 'Money' }), h('dd', { text: s.rail === 'mock' ? 'Practice (play money)' : 'Trac testnet escrow' }),
+        h('dt', { text: 'Largest hire' }), h('dd', { text: fmt.tnk(s.limits?.maxAwardTnk) }),
+        h('dt', { text: 'Review time after delivery' }), h('dd', { text: `${s.reviewWindowHours} hours` }),
+        h('dt', { text: 'Lowest worker trust you hire' }), h('dd', { text: s.credit.minWorkerScore ? String(s.credit.minWorkerScore) : 'No limit' }),
+        h('dt', { text: 'Lowest client trust you work for' }), h('dd', { text: s.credit.minClientScore ? String(s.credit.minClientScore) : 'No limit' }),
+        h('dt', { text: 'Trust scores from' }), h('dd', { text: s.credit.provider === 'builtin' ? 'Built-in estimate' : 'Agent Credit, with a built-in backup' }))));
   },
   poll: async () => { await overview(true); },
 });

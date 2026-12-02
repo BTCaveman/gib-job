@@ -74,7 +74,7 @@ a { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Shell */
-.shell { display: grid; grid-template-columns: var(--sidebar) 1fr; min-height: 100vh; transition: grid-template-columns var(--speed); }
+.shell { display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); min-height: 100vh; transition: grid-template-columns var(--speed); }
 .side { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 4px; padding: 14px 10px;
   background: var(--panel); border-right: 1px solid var(--line); overflow: hidden auto; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 14px; font-weight: 650; white-space: nowrap; }
@@ -89,7 +89,7 @@ a { color: var(--accent); }
 .side .spacer { flex: 1; }
 :root[data-sidebar="collapsed"] .nav .lbl, :root[data-sidebar="collapsed"] .nav .badge, :root[data-sidebar="collapsed"] .brand span { display: none; }
 .main { min-width: 0; display: flex; flex-direction: column; }
-.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; padding: 10px var(--pad);
+.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px var(--pad);
   background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
 .top h1 { font-size: 1.15rem; margin: 0; font-weight: 650; }
 .top .grow { flex: 1; }
@@ -270,10 +270,46 @@ code.mono { padding: 6px 8px; border-radius: 6px; background: var(--bg-2); overf
 }
 @media (max-width: 640px) {
   :root { --sidebar: 0px; }
-  .shell { grid-template-columns: 1fr; }
+  .shell { grid-template-columns: minmax(0, 1fr); }
   .side { position: fixed; z-index: 30; width: 240px; transform: translateX(-100%); transition: transform var(--speed); }
   .side.open { transform: none; }
   .span-3, .span-4, .span-6 { grid-column: span 12; }
   .kv { grid-template-columns: 1fr; gap: 0 0; } .kv dd { margin-bottom: 6px; }
 }
 @media (min-width: 641px) { .menu-btn { display: none; } }
+
+/* Brand, title focus */
+a.brand { color: inherit; text-decoration: none; }
+.brand { flex-wrap: wrap; row-gap: 0; }
+.brand-tag { display: block; width: 100%; padding-left: 36px; font-size: .78rem; font-weight: 500; color: var(--ink-3); }
+.top h1:focus { outline: none; }
+
+/* Top navigation layout (an app sets layout: 'top') */
+:root[data-layout="top"] { --sidebar: 0px; }
+:root[data-layout="top"] .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+:root[data-layout="top"] .side { position: sticky; top: 0; z-index: 20; height: auto; flex-direction: row; align-items: center; gap: 6px;
+  padding: 10px max(var(--pad), calc((100vw - 1240px) / 2)); border-right: 0; border-bottom: 1px solid var(--line); overflow: auto hidden;
+  transform: none; width: auto; }
+:root[data-layout="top"] .navs { display: flex; gap: 2px; }
+:root[data-layout="top"] .side .nav { width: auto; padding: 0 14px; }
+:root[data-layout="top"] .brand { padding: 0 18px 0 0; flex-wrap: nowrap; }
+:root[data-layout="top"] .brand-tag { display: none; }
+:root[data-layout="top"] .version { display: none; }
+:root[data-layout="top"] .side .cmd { border: 1px solid var(--line-2); border-radius: 999px; height: 34px; }
+.side .cmd kbd { margin-left: auto; }
+:root[data-layout="top"] .top { position: static; background: none; backdrop-filter: none; border-bottom: 0;
+  padding: calc(var(--pad) * 1.4) max(var(--pad), calc((100vw - 1240px) / 2)) 0; }
+:root[data-layout="top"] .page { margin: 0 auto; max-width: 1240px; padding: var(--pad); }
+:root[data-layout="top"] .page.narrow { max-width: 860px; }
+:root[data-layout="top"] .menu-btn { display: none; }
+@media (max-width: 640px) {
+  :root[data-layout="top"] .side { position: sticky; transform: none; width: auto; }
+  :root[data-layout="top"] .side .nav .lbl { display: inline; }
+  :root[data-layout="top"] .side .cmd { display: none; }
+}
+@media (max-width: 640px) {
+  .top .live, .top [aria-label="Search and commands"], .top [title^="Rearrange"] { display: none; }
+  .top h1 { margin-right: auto; }
+}
+/* High contrast: empty bar tracks are outlined, never filled, so an empty bar can't look full. */
+:root[data-theme="contrast"] .meter, :root[data-theme="contrast"] .track, :root[data-theme="contrast"] .spread-row .track { background: transparent !important; box-shadow: inset 0 0 0 1px #fff; }
