@@ -21,5 +21,10 @@
     "hyperswarm": "4.14.2",
     "trac-msb": "https://codeload.github.com/Trac-Systems/main_settlement_bus/tar.gz/fabc69d2556ee3633acd387b54c32454402636aa",
     "trac-wallet": "2.1.3"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BTCaveman/gig-board.git"
+  },
+  "homepage": "https://github.com/BTCaveman/gig-board"
 }

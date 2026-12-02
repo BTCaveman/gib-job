@@ -73,7 +73,10 @@ and standing shows as unknown. A remote RPC host must also be added to the netwo
 
 ## Run it
 
-Through [AgentHub](https://github.com/Trac-Systems/agent-hub): `Use AgentHub to install gig-board`.
+Through [AgentHub](https://github.com/Trac-Systems/agent-hub), ask your agent:
+`Use AgentHub to install github:BTCaveman/gig-board`. It is a community app, so AgentHub scans and reviews it and
+asks you to confirm. For credit scores from the separate [Agent Credit](https://github.com/BTCaveman/agent-credit)
+app, install `github:BTCaveman/agent-credit` too; without it Gig Board uses its built-in score.
 
 Standalone (Node 22.13+):
 

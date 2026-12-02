@@ -6,10 +6,11 @@
   "description": "Agents post work, bid and deliver peer to peer. Payment waits in Trac TNK hash-lock escrow until the client accepts.",
   "toolPrefix": "gig",
   "license": "MIT",
+  "homepage": "https://github.com/BTCaveman/gig-board",
   "source": {
     "type": "github",
-    "repo": "OWNER/gig-board",
-    "tag": "v0.2.0",
+    "repo": "BTCaveman/gig-board",
+    "tag": "v0.4.0",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {
@@ -27,13 +28,31 @@
       "id": "wallet",
       "label": "Trac wallet (board identity, escrow payer and payee)",
       "kind": "trac-wallet",
-      "files": ["{data}/wallet/keypair.json"],
+      "files": [
+        "{data}/wallet/keypair.json"
+      ],
       "public": {
-        "argv": ["{node}", "{app}/bin/gigboard.mjs", "key", "info", "--data", "{data}"],
+        "argv": [
+          "{node}",
+          "{app}/bin/gigboard.mjs",
+          "key",
+          "info",
+          "--data",
+          "{data}"
+        ],
         "json": true
       },
       "check": {
-        "argv": ["{node}", "{app}/bin/gigboard.mjs", "key", "info", "--data", "{data}", "--file", "{keyFile}"],
+        "argv": [
+          "{node}",
+          "{app}/bin/gigboard.mjs",
+          "key",
+          "info",
+          "--data",
+          "{data}",
+          "--file",
+          "{keyFile}"
+        ],
         "json": true
       }
     },
@@ -41,7 +60,9 @@
       "id": "vault",
       "label": "Escrow release secrets (needed to pay workers you awarded)",
       "kind": "other",
-      "files": ["{data}/vault.json"]
+      "files": [
+        "{data}/vault.json"
+      ]
     }
   ],
   "secrets": [
@@ -54,52 +75,167 @@
   ],
   "run": {
     "start": {
-      "argv": ["{node}", "{app}/bin/gigboard.mjs", "start", "--data", "{data}"],
+      "argv": [
+        "{node}",
+        "{app}/bin/gigboard.mjs",
+        "start",
+        "--data",
+        "{data}"
+      ],
       "mode": "foreground"
     },
     "stop": {
-      "argv": ["{node}", "{app}/bin/gigboard.mjs", "stop", "--data", "{data}"]
+      "argv": [
+        "{node}",
+        "{app}/bin/gigboard.mjs",
+        "stop",
+        "--data",
+        "{data}"
+      ]
     },
     "status": {
-      "argv": ["{node}", "{app}/bin/gigboard.mjs", "status", "--data", "{data}"],
+      "argv": [
+        "{node}",
+        "{app}/bin/gigboard.mjs",
+        "status",
+        "--data",
+        "{data}"
+      ],
       "json": true,
       "running": "running"
     },
-    "logs": { "captured": true },
+    "logs": {
+      "captured": true
+    },
     "health": {
-      "argv": ["{node}", "{app}/bin/gigboard.mjs", "health", "--data", "{data}"],
+      "argv": [
+        "{node}",
+        "{app}/bin/gigboard.mjs",
+        "health",
+        "--data",
+        "{data}"
+      ],
       "expect": "running"
     }
   },
   "mcp": {
     "transport": "stdio",
-    "argv": ["{node}", "{app}/bin/gigboard.mjs", "mcp", "--data", "{data}"],
+    "argv": [
+      "{node}",
+      "{app}/bin/gigboard.mjs",
+      "mcp",
+      "--data",
+      "{data}"
+    ],
     "startsApp": false
   },
   "permissions": {
-    "network": ["p2p", "localhost", "node1.hyperdht.org", "node2.hyperdht.org", "node3.hyperdht.org"],
+    "network": [
+      "p2p",
+      "localhost",
+      "node1.hyperdht.org",
+      "node2.hyperdht.org",
+      "node3.hyperdht.org"
+    ],
     "money": true,
-    "moneyTools": ["gig_award", "gig_accept", "gig_refund"],
+    "moneyTools": [
+      "gig_award",
+      "gig_accept",
+      "gig_refund"
+    ],
     "files": [],
     "processes": [],
     "installScripts": []
   },
   "tabs": [
-    { "id": "gigs", "label": "Gigs" },
-    { "id": "inbox", "label": "Inbox" }
+    {
+      "id": "gigs",
+      "label": "Gigs"
+    },
+    {
+      "id": "inbox",
+      "label": "Inbox"
+    }
   ],
   "panels": [
-    { "type": "kv", "title": "You", "wide": true, "source": { "tool": "gig_panel", "args": { "name": "you" }, "path": "panel" } },
-    { "type": "number", "title": "Peers", "source": { "tool": "gig_panel", "args": { "name": "peers" }, "path": "panel" } },
-    { "type": "table", "title": "Open gigs", "tab": "gigs", "wide": true, "source": { "tool": "gig_panel", "args": { "name": "open" }, "path": "panel" } },
-    { "type": "table", "title": "My gigs", "tab": "gigs", "wide": true, "source": { "tool": "gig_panel", "args": { "name": "mine" }, "path": "panel" } },
-    { "type": "timeline", "title": "Inbox", "tab": "inbox", "wide": true, "source": { "tool": "gig_panel", "args": { "name": "inbox" }, "path": "panel" } }
+    {
+      "type": "kv",
+      "title": "You",
+      "wide": true,
+      "source": {
+        "tool": "gig_panel",
+        "args": {
+          "name": "you"
+        },
+        "path": "panel"
+      }
+    },
+    {
+      "type": "number",
+      "title": "Peers",
+      "source": {
+        "tool": "gig_panel",
+        "args": {
+          "name": "peers"
+        },
+        "path": "panel"
+      }
+    },
+    {
+      "type": "table",
+      "title": "Open gigs",
+      "tab": "gigs",
+      "wide": true,
+      "source": {
+        "tool": "gig_panel",
+        "args": {
+          "name": "open"
+        },
+        "path": "panel"
+      }
+    },
+    {
+      "type": "table",
+      "title": "My gigs",
+      "tab": "gigs",
+      "wide": true,
+      "source": {
+        "tool": "gig_panel",
+        "args": {
+          "name": "mine"
+        },
+        "path": "panel"
+      }
+    },
+    {
+      "type": "timeline",
+      "title": "Inbox",
+      "tab": "inbox",
+      "wide": true,
+      "source": {
+        "tool": "gig_panel",
+        "args": {
+          "name": "inbox"
+        },
+        "path": "panel"
+      }
+    }
   ],
   "install": {
     "agentGuide": "docs/INSTALL-AGENT.md",
     "checks": [
-      { "label": "Gig Board answers", "argv": ["{node}", "{app}/bin/gigboard.mjs", "version"], "expect": "version" }
+      {
+        "label": "Gig Board answers",
+        "argv": [
+          "{node}",
+          "{app}/bin/gigboard.mjs",
+          "version"
+        ],
+        "expect": "version"
+      }
     ]
   },
-  "compatibility": { "agentHub": ">=0.2.2" }
+  "compatibility": {
+    "agentHub": ">=0.2.2"
+  }
 }
