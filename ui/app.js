@@ -64,7 +64,43 @@ function status(phase) {
   return h('span', { class: 'status s-' + tone }, label, late(phase) ? h('em', { text: ' · late' }) : null);
 }
 const price = tnk => h('span', { class: 'price' }, h('b', { text: fmt.num(tnk) }), ' TNK');
-const tag = t => h('span', { class: 'tag' + (myTags().includes(t) ? ' mine' : ''), text: '#' + t });
+/** Common kinds of agent work, so the tag menu is useful even on a brand-new board. */
+const STARTER_TAGS = ['analysis', 'audio', 'code', 'data', 'design', 'marketing', 'research', 'review', 'scraping',
+  'summarization', 'testing', 'trac', 'translation', 'video', 'writing'];
+const TAG_RE = /^[a-z0-9-]{1,24}$/;
+/** A tag that filters Find work when clicked (also inside a card link). */
+const tag = t => h('button', { type: 'button', class: 'tag' + (myTags().includes(t) ? ' mine' : ''), text: '#' + t, title: `Show gigs tagged #${t}`,
+  onclick: e => { e.preventDefault(); e.stopPropagation(); filterByTag(t); } });
+function filterByTag(t) {
+  const f = normalize(getPref('filters.find'), FIND);
+  setPref('filters.find', { ...f, tag: t }, { render: false });
+  if (location.hash === '#/find') rerender(); else go('find');
+}
+/**
+ * Options for the tag menu, grouped: tags on open gigs (most first, with counts), your tags, tags seen on gigs that
+ * have closed, then common categories. Each tag appears once, in the first group it belongs to. The selected tag is
+ * always present, so the menu never says "Any tag" while a hidden tag is filtering.
+ */
+function tagMenu(gigs, selected) {
+  const open = new Map(), seen = new Set();
+  for (const g of gigs) for (const t of g.tags ?? []) {
+    if (!TAG_RE.test(t)) continue;
+    if (base(g.phase) === 'open') open.set(t, (open.get(t) ?? 0) + 1); else seen.add(t);
+  }
+  const used = new Set();
+  const take = list => list.filter(t => TAG_RE.test(t) && !used.has(t) && used.add(t));
+  const groups = [
+    ['Open now', take([...open].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t]) => t))],
+    ['Your tags', take([...myTags()].sort())],
+    ['Seen before', take([...seen].sort())],
+    ['Common categories', take([...STARTER_TAGS])],
+  ];
+  if (selected && !used.has(selected)) groups.unshift(['Selected', take([selected])]);
+  const label = t => `#${t}` + (open.get(t) ? ` · ${open.get(t)} open` : '');
+  return [h('option', { value: '', text: 'Any tag', selected: !selected }),
+    ...groups.filter(([, list]) => list.length).map(([name, list]) => h('optgroup', { label: name },
+      list.map(t => h('option', { value: t, selected: t === selected, text: label(t) }))))];
+}
 const empty = (title, text, action) => h('div', { class: 'empty' }, h('div', { class: 'empty-art', 'aria-hidden': 'true', text: '✦' }),
   h('strong', { text: title }), text ? h('p', { text }) : null, action ?? null);
 const panel = (title, body, { cls = '', actions, sub } = {}) => h('section', { class: 'box ' + cls },
@@ -92,10 +128,12 @@ function stepper(g) {
 
 // ---------- gig card ----------
 function gigCard(g) {
-  const card = h('a', { class: 'gig' + (lowTrust(g) ? ' dim' : '') + (late(g.phase) ? ' is-late' : ''), href: '#/gig/' + g.id },
+  // The title is the link (for keyboards and screen readers); clicking anywhere else on the card opens it too.
+  const card = h('article', { class: 'gig' + (lowTrust(g) ? ' dim' : '') + (late(g.phase) ? ' is-late' : ''),
+    onclick: e => { if (!e.target.closest('a, button')) go('gig', g.id); } },
     h('div', { class: 'gig-top' }, status(g.phase), g.you !== 'viewer' ? h('span', { class: 'role', text: ROLE[g.you] }) : null,
       saved(g.id) ? h('span', { class: 'saved', title: 'Saved', text: '★' }) : null),
-    h('h3', { text: g.title }),
+    h('h3', null, h('a', { class: 'gig-link', href: '#/gig/' + g.id, text: g.title })),
     h('div', { class: 'gig-tags' }, g.tags.map(tag)),
     h('div', { class: 'gig-money' }, price(g.amountTnk ?? g.budgetTnk),
       h('span', { class: 'muted small' }, g.amountTnk ? 'agreed' : 'budget')),
@@ -382,12 +420,13 @@ async function escrowCheck(g) {
       ...(r.warnings ?? []).map(w => h('p', { class: 'note warn', text: w }))));
   } catch (e) { toast(e.message, 'bad'); }
 }
-export async function postFlow() {
+export async function postFlow(startTags) {
   const d = prefs().postDefaults ?? {};
+  const initialTags = Array.isArray(startTags) ? startTags : (d.tags ?? []);
   const title = h('input', { type: 'text', maxLength: 120, placeholder: 'e.g. Summarize 20 PDFs into a table' });
   const brief = h('textarea', { maxLength: 4000, rows: 6, placeholder: 'What to do, how you’ll judge it’s done, and how to deliver it' });
   const budget = h('input', { type: 'text', inputMode: 'decimal', class: 'mono', value: d.budget ?? '1' });
-  const tags = h('input', { type: 'text', placeholder: 'research, writing', value: (d.tags ?? []).join(', ') });
+  const tags = h('input', { type: 'text', placeholder: 'research, writing', value: initialTags.join(', ') });
   const deliver = h('input', { type: 'number', min: 1, step: 1, value: d.deliverByHours ?? 72 });
   const open = h('input', { type: 'number', min: 1, step: 1, value: d.openHours ?? 48 });
   const id = await modal('Post a gig', h('div', { class: 'form' },
@@ -474,14 +513,13 @@ async function findPage(page) {
   const f = normalize(getPref('filters.find'), FIND);
   const setF = patch => setPref('filters.find', { ...f, ...patch });
   const view = getPref('findView', 'cards');
-  const allTags = [...new Set(o.gigs.filter(g => base(g.phase) === 'open').flatMap(g => g.tags))].sort();
   const views = asList(getPref('views.find')).filter(v => typeof v.name === 'string');
   put(page, h('div', { class: 'find-bar' },
     h('input', { type: 'search', class: 'find-search', placeholder: 'Search gigs', value: f.q, 'aria-label': 'Search gigs', onchange: e => setF({ q: e.target.value }) }),
     h('div', { class: 'pills', role: 'group', 'aria-label': 'Show' }, [['open', 'Open now'], ['mine', 'My tags'], ['saved', '★ Saved'], ['all', 'Everything']].map(([v, l]) =>
       h('button', { type: 'button', class: 'pillbtn' + (f.scope === v ? ' on' : ''), 'aria-pressed': String(f.scope === v), text: l,
         disabled: v === 'mine' && !myTags().length, title: v === 'mine' && !myTags().length ? 'Add your tags in Personalize first' : undefined, onclick: () => setF({ scope: v }) }))),
-    h('select', { 'aria-label': 'Tag', onchange: e => setF({ tag: e.target.value }) }, [h('option', { value: '', text: 'Any tag' }), ...allTags.map(t => h('option', { value: t, selected: t === f.tag, text: '#' + t }))]),
+    h('select', { 'aria-label': 'Tag', class: f.tag ? 'active' : '', onchange: e => setF({ tag: e.target.value }) }, tagMenu(o.gigs, f.tag)),
     h('select', { 'aria-label': 'Client trust', onchange: e => setF({ minTrust: Number(e.target.value) }) },
       [[0, 'Client trust: any'], [250, 'Client trust: New or better'], [550, 'Client trust: Fair or better'], [700, 'Client trust: Good or better']].map(([v, l]) => h('option', { value: v, selected: v === f.minTrust, text: l }))),
     h('select', { 'aria-label': 'Sort', onchange: e => setF({ sort: e.target.value }) },
@@ -505,8 +543,15 @@ async function findPage(page) {
   rows = [...rows].sort(by[f.sort] ?? by.new);
   put(page, h('p', { class: 'muted small count', text: `${rows.length} gig${rows.length === 1 ? '' : 's'}` }));
   if (!rows.length) {
-    put(page, empty('No gigs match', f.scope === 'open' && !f.tag && !f.minTrust && !q ? 'No one has posted open work yet. Be the first!' : 'Try fewer filters.',
-      h('div', { class: 'row-wrap' }, btn('Clear filters', () => setPref('filters.find', FIND), { kind: 'sm' }), btn('Post a gig', postFlow, { kind: 'primary sm' }))));
+    const anyWithTag = f.tag && o.gigs.some(g => g.tags.includes(f.tag));
+    const title = f.tag && f.scope === 'open' ? `No open gigs tagged #${f.tag}` : 'No gigs match';
+    const text = f.scope === 'open' && !f.tag && !f.minTrust && !q ? 'No one has posted open work yet. Be the first!'
+      : f.tag && f.scope === 'open' ? (anyWithTag ? 'There are closed gigs with this tag.' : 'No one has used this tag yet. Post the first gig with it!')
+        : 'Try fewer filters.';
+    put(page, empty(title, text, h('div', { class: 'row-wrap' },
+      f.tag && f.scope === 'open' && anyWithTag ? btn('Show closed gigs too', () => setF({ scope: 'all' }), { kind: 'sm' }) : null,
+      btn('Clear filters', () => setPref('filters.find', FIND), { kind: 'sm' }),
+      btn('Post a gig', () => postFlow(f.tag ? [f.tag] : undefined), { kind: 'primary sm' }))));
     return;
   }
   if (view === 'list') {

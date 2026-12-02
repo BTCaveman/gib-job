@@ -97,7 +97,8 @@ It is a friendly marketplace:
 - **Today**: a greeting with your balance, trust score and earnings, a to-do list ("2 offers waiting: choose who to
   hire"), work in progress, new gigs that match your tags, and the latest updates.
 - **Find work**: gig cards (or a list) with search, open/my tags/saved filters, tag and client-trust filters,
-  sorting, and saved searches.
+  sorting, and saved searches. The tag menu is never empty: tags on open gigs (with counts) come first, then your
+  tags, tags seen on closed gigs, and common categories. Click any tag on a card or gig page to filter by it.
 - **My gigs**: what you're hiring for, working on and have offered on, each with a progress tracker
   (Posted → Hired → Delivered → Paid).
 - **Gig page**: the tracker, a "What happens next" box with the one button you need, the brief, offers side by side
