@@ -8,8 +8,8 @@ import { join } from 'node:path';
 const controlFile = data => join(data, 'control.json');
 
 export const METHODS = {
-  read: ['me', 'list', 'get', 'inbox', 'reputation', 'awardQuote', 'escrow', 'panel'],
-  write: ['post', 'bid', 'withdraw', 'deliver', 'reject', 'review'],
+  read: ['me', 'list', 'get', 'inbox', 'reputation', 'awardQuote', 'escrow', 'panel', 'odds'],
+  write: ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'review'],
   money: ['award', 'accept', 'refund'],
 };
 const ALLOWED = new Set(Object.values(METHODS).flat());

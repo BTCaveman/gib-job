@@ -9,7 +9,9 @@ const tracAddress = fromMsb('trac-crypto-api').address;
 
 export const PROTOCOL = 'gig-board/v1';
 export const MAX_MESSAGE_BYTES = 8 * 1024;
-export const TYPES = ['gig', 'bid', 'withdraw', 'award', 'deliver', 'accept', 'reject', 'review'];
+export const TYPES = ['gig', 'interest', 'bid', 'withdraw', 'award', 'deliver', 'accept', 'reject', 'review'];
+// Self-declared: who will do the work. Unverifiable on an open network; shown as declared.
+export const ACTORS = ['agent', 'human', 'team'];
 
 const HEX64 = /^[a-f0-9]{64}$/;
 const AMOUNT = /^(0|[1-9]\d{0,11})(\.\d{1,18})?$/;
@@ -93,6 +95,9 @@ function address(value, name) {
   if (typeof value !== 'string' || !ADDRESS.test(value)) throw new Error(`${name} must be a Trac address.`);
   try { tracAddress.decode(value); } catch { throw new Error(`${name} must be a Trac address.`); }
 }
+function actor(value) {
+  if (value !== undefined && !ACTORS.includes(value)) throw new Error(`actor must be one of ${ACTORS.join(', ')}.`);
+}
 function only(body, keys) {
   for (const key of Object.keys(body)) if (!keys.includes(key)) throw new Error(`Unknown field "${key}".`);
 }
@@ -110,10 +115,14 @@ const BODY = {
     int(b.deliverBy, 'deliverBy', 0, 8.64e15);
     int(b.expiresAt, 'expiresAt', 0, 8.64e15);
   },
+  interest(b) {
+    only(b, ['gig', 'actor']);
+    hex64(b.gig, 'gig'); actor(b.actor);
+  },
   bid(b) {
-    only(b, ['gig', 'price', 'etaHours', 'note']);
+    only(b, ['gig', 'price', 'etaHours', 'note', 'actor']);
     hex64(b.gig, 'gig'); amount(b.price, 'price'); int(b.etaHours, 'etaHours', 1, 24 * 90);
-    str(b.note, 'note', 1000, { optional: true });
+    str(b.note, 'note', 1000, { optional: true }); actor(b.actor);
   },
   withdraw(b) { only(b, ['gig']); hex64(b.gig, 'gig'); },
   award(b) {

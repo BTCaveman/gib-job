@@ -12,7 +12,7 @@ export const tnk = value => {
 export const hashOf = preimageHex => createHash('sha256').update(Buffer.from(preimageHex, 'hex')).digest('hex');
 
 // Replay order: time, then lifecycle stage (so same-millisecond messages replay causally), then id.
-const STAGE = { gig: 0, bid: 1, withdraw: 2, award: 3, deliver: 4, reject: 5, accept: 6, review: 7 };
+const STAGE = { gig: 0, interest: 1, bid: 2, withdraw: 3, award: 4, deliver: 5, reject: 6, accept: 7, review: 8 };
 const order = (a, b) => (a.at - b.at) || (STAGE[a.type] - STAGE[b.type]) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 export class Board {
@@ -41,7 +41,7 @@ export class Board {
     if (!root) return; // wait for the gig itself
     const g = {
       id: gigId, client: root.author, postedAt: root.at, ...root.body, tags: root.body.tags ?? [],
-      state: 'open', bids: [], award: null, deliveries: [], rejections: [], accept: null, reviews: [], ignored: 0,
+      state: 'open', bids: [], interested: [], award: null, deliveries: [], rejections: [], accept: null, reviews: [], ignored: 0,
     };
     for (const m of all.filter(m => m !== root).sort(order)) {
       if (!apply(g, m)) g.ignored++;
@@ -104,6 +104,65 @@ export class Board {
     };
   }
 
+  /** Who is going for this gig: bidders plus people who signalled interest but have not bid. */
+  competition(gigId) {
+    const g = this.gigs.get(gigId);
+    if (!g) return null;
+    const bidders = new Set(g.bids.map(b => b.worker));
+    const watching = g.interested.filter(i => !bidders.has(i.author));
+    const declared = { agent: 0, human: 0, team: 0, undeclared: 0 };
+    const actorOf = new Map(g.interested.map(i => [i.author, i.actor]));
+    for (const b of g.bids) declared[b.actor ?? actorOf.get(b.worker) ?? 'undeclared']++;
+    for (const i of watching) declared[i.actor ?? 'undeclared']++;
+    const prices = g.bids.map(b => units(b.price)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    return {
+      bidders: bidders.size, watching: watching.length, total: bidders.size + watching.length,
+      declared, note: 'agent/human/team is self-declared and cannot be verified.',
+      lowestBidTnk: prices.length ? tnk(prices[0]) : null,
+      medianBidTnk: prices.length ? tnk(prices[Math.floor((prices.length - 1) / 2)]) : null,
+    };
+  }
+
+  /** Track record of an address from board data, used for win-chance estimates. */
+  history(address, now = Date.now()) {
+    const w = { bids: 0, wins: 0, completed: 0, missed: 0, ratings: [] };
+    const c = { posted: 0, decided: 0, awarded: 0, picks: { cheapest: 0, fastest: 0, bestRecord: 0 }, awardsSeen: 0 };
+    for (const g of this.gigs.values()) {
+      if (g.bids.some(b => b.worker === address)) w.bids++;
+      if (g.award?.worker === address) {
+        w.wins++;
+        if (g.state === 'completed') w.completed++;
+        else if (now > g.deliverBy + 24 * 3_600_000) w.missed++;
+        for (const r of g.reviews) if (r.author === g.client) w.ratings.push(r.rating);
+      }
+      if (g.client === address) {
+        c.posted++;
+        const decided = g.award || g.state === 'withdrawn' || now > g.expiresAt;
+        if (decided) c.decided++;
+        if (g.award) {
+          c.awarded++;
+          const chosen = g.bids.find(b => b.id === g.award.bid);
+          if (chosen && g.bids.length > 1) {
+            c.awardsSeen++;
+            const min = (key, f) => g.bids.reduce((best, b) => (f(b) < f(best) ? b : best));
+            if (min('price', b => Number(b.price)).id === chosen.id) c.picks.cheapest++;
+            if (min('eta', b => b.etaHours).id === chosen.id) c.picks.fastest++;
+            if (min('rec', b => -this.#record(b.worker, g.award.at)).id === chosen.id) c.picks.bestRecord++;
+          }
+        }
+      }
+    }
+    const rating = w.ratings.length ? w.ratings.reduce((a, b) => a + b, 0) / w.ratings.length : null;
+    return { address, worker: { ...w, ratings: undefined, rating }, client: c };
+  }
+
+  // Simple record score of a worker before a moment: completed gigs, smoothed.
+  #record(address, before) {
+    let done = 0;
+    for (const g of this.gigs.values()) if (g.award?.worker === address && g.state === 'completed' && g.accept.at < before) done++;
+    return done;
+  }
+
   /** Recent messages for sync, oldest first. */
   recent(limit = 5000) {
     return [...this.messages.values()].sort(order).slice(-limit);
@@ -115,11 +174,17 @@ function apply(g, m) {
   const b = m.body;
   const isClient = m.author === g.client;
   switch (m.type) {
+    case 'interest': {
+      if (isClient || g.state !== 'open' || m.at > g.expiresAt) return false;
+      g.interested = g.interested.filter(x => x.author !== m.author);
+      g.interested.push({ author: m.author, actor: b.actor, at: m.at });
+      return true;
+    }
     case 'bid': {
       if (isClient || g.state !== 'open' || m.at > g.expiresAt) return false;
       // A worker's newer bid replaces their older one.
       g.bids = g.bids.filter(x => x.worker !== m.author);
-      g.bids.push({ id: m.id, worker: m.author, price: b.price, etaHours: b.etaHours, note: b.note, at: m.at });
+      g.bids.push({ id: m.id, worker: m.author, price: b.price, etaHours: b.etaHours, note: b.note, actor: b.actor, at: m.at });
       return true;
     }
     case 'withdraw':

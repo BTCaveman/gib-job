@@ -10,6 +10,7 @@ const gigId = { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Gig ID 
 const amount = { type: 'string', pattern: '^\\d+(\\.\\d+)?$', description: 'TNK amount, e.g. "2.5".' };
 const confirmTnk = { type: 'string', description: 'The exact TNK amount the user approved after seeing it. Must equal the amount being moved.' };
 const read = { readOnlyHint: true, openWorldHint: false };
+const actor = { type: 'string', enum: ['agent', 'human', 'team'], description: 'Who will do the work (self-declared). Defaults to config.actor.' };
 
 // [name, method, description, properties, required, annotations]
 export const TOOLS = [
@@ -27,8 +28,12 @@ export const TOOLS = [
     deliverByHours: { type: 'number', minimum: 1, description: 'Hours from now the work is due (default 72).' },
     openHours: { type: 'number', minimum: 1, description: 'Hours the gig accepts bids (default 48).' },
   }, ['title', 'brief', 'budget']],
-  ['gig_bid', 'bid', 'Bid on an open gig. A newer bid from you replaces your older one.', {
-    gig: gigId, price: amount, etaHours: { type: 'integer', minimum: 1 }, note: { type: 'string', maxLength: 1000 },
+  ['gig_interest', 'interest', 'Signal you are considering an open gig without bidding. Counts toward who is going for it.',
+    { gig: gigId, actor }, ['gig']],
+  ['gig_odds', 'odds', 'Estimated chance of winning a gig: for your current bid, or a what-if price/etaHours. Explains the reasons. A guide, not a promise.',
+    { gig: gigId, price: amount, etaHours: { type: 'integer', minimum: 1 } }, ['gig'], read],
+  ['gig_bid', 'bid', 'Bid on an open gig. A newer bid from you replaces your older one. Returns your estimated chance and rank.', {
+    gig: gigId, price: amount, etaHours: { type: 'integer', minimum: 1 }, note: { type: 'string', maxLength: 1000 }, actor,
   }, ['gig', 'price', 'etaHours']],
   ['gig_withdraw', 'withdraw', 'Withdraw your own open gig before awarding it.', { gig: gigId }, ['gig']],
   ['gig_award_quote', 'awardQuote', 'Before awarding: what would be locked, for whom, and when you could refund. Moves nothing.',

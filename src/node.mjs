@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { Board, hashOf, units, tnk } from './board.mjs';
 import { signMessage, verifyMessage } from './protocol.mjs';
 import { Gossip } from './p2p.mjs';
+import { estimateOdds } from './odds.mjs';
 
 const HOUR = 3_600_000;
 export const DEFAULTS = Object.freeze({
@@ -13,6 +14,7 @@ export const DEFAULTS = Object.freeze({
   rail: { type: 'mock' },
   limits: { maxAwardTnk: '10' },
   reviewWindowHours: 24,
+  actor: 'agent', // self-declared on bids and interest: agent, human or team
 });
 
 export function privateDir(path) {
@@ -177,12 +179,12 @@ export class GigNode {
 
   list(filters = {}) {
     const mine = filters.mine ? { involving: this.address } : {};
-    return this.board.list({ ...filters, ...mine }).map(g => summary(g, this.address));
+    return this.board.list({ ...filters, ...mine }).map(g => ({ ...summary(g, this.address), competition: this.board.competition(g.id) }));
   }
 
   get({ gig }) {
     const g = this.#gig(gig);
-    const view = { ...g, you: role(g, this.address) };
+    const view = { ...g, you: role(g, this.address), competition: this.board.competition(gig) };
     if (view.accept) view.accept = { ...view.accept, preimage: undefined, released: true };
     return view;
   }
@@ -197,12 +199,12 @@ export class GigNode {
   async panel({ name }) {
     const columns = [
       { key: 'title', label: 'Gig' }, { key: 'phase', label: 'Phase', format: 'chip' },
-      { key: 'budget', label: 'Budget', align: 'end' }, { key: 'bids', label: 'Bids', align: 'end' },
+      { key: 'budget', label: 'Budget', align: 'end' }, { key: 'bids', label: 'Going for it', align: 'end' },
       { key: 'you', label: 'You' }, { key: 'id', label: 'ID', format: 'mono' },
     ];
     const tone = { open: 'ok', completed: 'ok', withdrawn: 'warn', expired: 'warn' };
     const row = g => ({ title: g.title, phase: { text: g.phase, tone: tone[g.phase] ?? (g.phase.endsWith('overdue') ? 'bad' : undefined) },
-      budget: (g.amountTnk ?? g.budgetTnk) + ' TNK', bids: g.bids, you: g.you, id: g.id.slice(0, 12) });
+      budget: (g.amountTnk ?? g.budgetTnk) + ' TNK', bids: crowd(this.board.competition(g.id)), you: g.you, id: g.id.slice(0, 12) });
     switch (name) {
       case 'you': {
         const me = await this.me();
@@ -238,12 +240,31 @@ export class GigNode {
     return summary(this.#gig(m.id), this.address);
   }
 
-  bid({ gig, price, etaHours, note }) {
+  /** Signal that you are considering a gig, without bidding. Shows up in its competition count. */
+  interest({ gig, actor = this.config.actor }) {
+    const g = this.#gig(gig);
+    if (g.client === this.address) throw new Error('This is your own gig.');
+    if (g.phase !== 'open') throw new Error(`This gig is ${g.phase}, not open.`);
+    this.#publish('interest', { gig, actor });
+    return { gig, competition: this.board.competition(gig) };
+  }
+
+  /** Estimated chance of winning: your current bid, or a hypothetical price/ETA. */
+  odds({ gig, price, etaHours, worker = this.address }) {
+    this.#gig(gig);
+    return { ...estimateOdds(this.board, gig, worker, { price: price === undefined ? undefined : String(price), etaHours }),
+      competition: this.board.competition(gig) };
+  }
+
+  bid({ gig, price, etaHours, note, actor = this.config.actor }) {
     const g = this.#gig(gig);
     if (g.client === this.address) throw new Error('You cannot bid on your own gig.');
     if (g.phase !== 'open') throw new Error(`This gig is ${g.phase}, not open for bids.`);
-    const m = this.#publish('bid', { gig, price: String(price), etaHours, note });
-    return { bid: m.id, gig, price: String(price), etaHours };
+    const m = this.#publish('bid', { gig, price: String(price), etaHours, note, actor });
+    let odds = null;
+    try { odds = estimateOdds(this.board, gig, this.address); } catch {}
+    return { bid: m.id, gig, price: String(price), etaHours, chance: odds?.chance ?? null, rank: odds?.rank ?? null,
+      competition: this.board.competition(gig) };
   }
 
   withdraw({ gig }) {
@@ -373,6 +394,12 @@ export class GigNode {
     this.#publish('review', { gig, rating, text });
     return { gig, rating };
   }
+}
+
+// "3 bids · 1 watching (2 agents, 1 human)"
+function crowd(c) {
+  const parts = Object.entries(c.declared).filter(([k, n]) => n && k !== 'undeclared').map(([k, n]) => `${n} ${k}${n === 1 ? '' : 's'}`);
+  return `${c.bidders} bid${c.bidders === 1 ? '' : 's'}${c.watching ? ` · ${c.watching} watching` : ''}${parts.length ? ` (${parts.join(', ')})` : ''}`;
 }
 
 const short = address => address.slice(0, 12) + '…' + address.slice(-6);
