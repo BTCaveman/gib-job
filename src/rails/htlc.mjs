@@ -23,7 +23,7 @@ export function htlcConfig({ networkId } = {}) {
 }
 
 export class HtlcRail {
-  constructor({ rpcUrl, wallet, config = htlcConfig(), epochMs, confirmTimeoutMs = 180_000, fetchImpl = fetch }) {
+  constructor({ rpcUrl, wallet, config = htlcConfig(), epochMs, confirmTimeoutMs = 180_000, requestTimeoutMs = 20_000, fetchImpl = fetch }) {
     if (!/^https?:\/\//.test(rpcUrl ?? '')) throw new Error('Set rail.rpcUrl to a Trac Network RPC endpoint.');
     this.name = 'trac-htlc';
     this.rpcUrl = rpcUrl.replace(/\/+$/, '');
@@ -32,17 +32,26 @@ export class HtlcRail {
     this.config = config;
     this.epochMs = epochMs ?? config.epochInterval;
     this.confirmTimeoutMs = confirmTimeoutMs;
+    this.requestTimeoutMs = requestTimeoutMs;
     this.fetch = fetchImpl;
   }
 
   async #call(path, body) {
-    const response = await this.fetch(this.rpcUrl + path, body === undefined ? {} : {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-    });
+    const signal = AbortSignal.timeout(this.requestTimeoutMs);
+    let response;
+    try {
+      response = await this.fetch(this.rpcUrl + path, body === undefined ? { signal } : {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal,
+      });
+    } catch (error) {
+      throw new Error(`Trac RPC ${path.split('/').slice(0, 3).join('/')} unreachable: ${error.name === 'TimeoutError' ? 'timed out' : error.message}`);
+    }
     const text = await response.text();
     let json;
     try { json = JSON.parse(text); } catch { json = { error: text.slice(0, 200) }; }
-    if (response.status === 404) return null;
+    // A missing escrow is a normal answer for reads. For writes, 404 means this node has no native HTLC.
+    if (response.status === 404 && body === undefined) return null;
+    if (response.status === 404) throw new Error('This Trac RPC endpoint does not support native HTLC escrow. Set rail.rpcUrl to one that does.');
     if (!response.ok) throw new Error(`Trac RPC ${path.split('/').slice(0, 3).join('/')}: ${json.error ?? response.status}`);
     return json;
   }
@@ -65,12 +74,16 @@ export class HtlcRail {
   }
 
   async balance(address = this.address) {
-    const result = await this.#call('/v1/balance/' + address);
+    const result = await this.#call('/v1/balance/' + address + '?confirmed=true');
     const raw = result?.balance ?? '0';
     return /^\d+$/.test(raw) ? tnk(BigInt(raw)) : raw;
   }
 
-  async lock({ amount, claimAddress, hashLock, refundEpoch, metadata }) {
+  /**
+   * Lock funds. `onPrepared(lockId)` runs after signing and before broadcasting, so the caller can
+   * persist the lock ID first: a timeout or crash after broadcast can then never lose track of the escrow.
+   */
+  async lock({ amount, claimAddress, hashLock, refundEpoch, metadata }, { onPrepared } = {}) {
     const lock = {
       amount: bigIntTo16ByteBuffer(units(amount)), feeAmount: bigIntTo16ByteBuffer(0n),
       claimAddress, refundAddress: this.address,
@@ -80,6 +93,7 @@ export class HtlcRail {
     };
     const payload = await this.#factory().buildPartialHtlcLockOperationMessage(this.address, await this.#txv(), lock, 'json');
     const lockId = payload.hlo.tx;
+    await onPrepared?.(lockId);
     await this.#submit('/v1/htlc', payload);
     await this.#waitFor(lockId, escrow => escrow?.status === 'PENDING', 'the escrow lock');
     return { lockId, tx: lockId };

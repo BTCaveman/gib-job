@@ -36,14 +36,19 @@ export class MockRail {
     return tnk(value);
   }
 
-  async lock({ amount, claimAddress, hashLock, refundEpoch, metadata }) {
+  // Every operation reads the epoch first, then does read-modify-write with no await in between,
+  // so concurrent calls in one process cannot interleave and lose an update.
+  async lock({ amount, claimAddress, hashLock, refundEpoch, metadata }, { onPrepared } = {}) {
+    const epoch = await this.currentEpoch();
+    if (BigInt(refundEpoch) <= epoch) throw new Error('Refund epoch must be in the future.');
+    if (units(await this.balance()) < units(amount)) throw new Error(`Not enough TNK: have ${await this.balance()}, need ${amount}.`);
+    const lockId = createHash('sha256').update(randomBytes(32)).digest('hex');
+    await onPrepared?.(lockId);
     const ledger = this.#read();
     const value = units(amount);
     const have = this.#balance(ledger, this.address);
     if (have < value) throw new Error(`Not enough TNK: have ${tnk(have)}, need ${amount}.`);
-    if (BigInt(refundEpoch) <= await this.currentEpoch()) throw new Error('Refund epoch must be in the future.');
     ledger.balances[this.address] = (have - value).toString();
-    const lockId = createHash('sha256').update(randomBytes(32)).digest('hex');
     ledger.escrows[lockId] = {
       lockId, status: 'LOCKED', lockerAddress: this.address, claimRecipientAddress: claimAddress,
       refundRecipientAddress: this.address, amount: value.toString(), hashLock, refundEpoch: String(refundEpoch),
@@ -60,11 +65,12 @@ export class MockRail {
   }
 
   async claim({ lockId, preimage }) {
+    const epoch = await this.currentEpoch();
     const ledger = this.#read();
     const escrow = ledger.escrows[lockId];
     if (!escrow) throw new Error('Escrow not found.');
     if (escrow.status !== 'LOCKED') throw new Error(`Escrow is ${escrow.status}.`);
-    if (await this.currentEpoch() >= BigInt(escrow.refundEpoch)) throw new Error('Refund epoch reached; claim is closed.');
+    if (epoch >= BigInt(escrow.refundEpoch)) throw new Error('Refund epoch reached; claim is closed.');
     const hash = createHash('sha256').update(Buffer.from(preimage, 'hex')).digest('hex');
     if (hash !== escrow.hashLock) throw new Error('Preimage does not match the hash lock.');
     escrow.status = 'CLAIMED';
@@ -75,11 +81,12 @@ export class MockRail {
   }
 
   async refund({ lockId }) {
+    const epoch = await this.currentEpoch();
     const ledger = this.#read();
     const escrow = ledger.escrows[lockId];
     if (!escrow) throw new Error('Escrow not found.');
     if (escrow.status !== 'LOCKED') throw new Error(`Escrow is ${escrow.status}.`);
-    if (await this.currentEpoch() < BigInt(escrow.refundEpoch)) throw new Error('Refund epoch not reached yet.');
+    if (epoch < BigInt(escrow.refundEpoch)) throw new Error('Refund epoch not reached yet.');
     escrow.status = 'REFUNDED';
     ledger.balances[escrow.refundRecipientAddress] =
       (this.#balance(ledger, escrow.refundRecipientAddress) + BigInt(escrow.amount)).toString();

@@ -9,6 +9,10 @@ import { Gossip } from './p2p.mjs';
 import { estimateOdds } from './odds.mjs';
 
 const HOUR = 3_600_000;
+const PENDING_LOCK_MS = 15 * 60_000;   // how long a sent-but-unseen lock blocks a fresh award attempt
+const MAX_FUTURE_MS = 10 * 60_000;     // network messages dated further ahead are rejected
+const MAX_MESSAGES_PER_GIG = 1000;     // spam cap per gig
+const GIG_ID = /^[a-f0-9]{64}$/;
 export const DEFAULTS = Object.freeze({
   network: 'testnet',
   rail: { type: 'mock' },
@@ -52,6 +56,7 @@ export class GigNode {
     this.useGossip = gossip;
     this.gossip = null;
     this.claiming = new Set();
+    this.settled = new Set(); // gigs whose escrow is no longer LOCKED: stop polling them
     this.#load();
   }
 
@@ -59,7 +64,11 @@ export class GigNode {
     if (existsSync(this.messagesFile)) {
       for (const line of readFileSync(this.messagesFile, 'utf8').split('\n')) {
         if (!line) continue;
-        try { this.board.add(verifyMessage(JSON.parse(line))); } catch {}
+        try {
+          const message = verifyMessage(JSON.parse(line));
+          this.board.add(message);
+          if (message.author === this.address) this.lastAt = Math.max(this.lastAt ?? 0, message.at);
+        } catch {}
       }
     }
     if (existsSync(this.eventsFile)) {
@@ -72,10 +81,11 @@ export class GigNode {
     if (this.useGossip) {
       this.gossip = new Gossip({
         network: this.config.network, bootstrap: this.bootstrap,
-        ingest: raw => this.ingest(raw), history: () => this.board.recent(),
+        ingest: raw => this.ingest(raw, { remote: true }), history: () => this.board.recent(),
       });
       await this.gossip.start();
     }
+    await this.recover();
     this.sweep();
     this.sweepTimer = setInterval(() => this.sweep(), 5 * 60_000);
     this.sweepTimer.unref?.();
@@ -90,15 +100,20 @@ export class GigNode {
   /** Claim any accepted gig whose payment to this worker has not landed yet (e.g. we were offline). */
   sweep() {
     for (const g of this.board.gigs.values()) {
-      if (g.state === 'completed' && g.award?.worker === this.address) {
+      if (g.state === 'completed' && g.award?.worker === this.address && !this.settled.has(g.id)) {
         this.#autoClaim(g).catch(error => this.#event('claim-failed', g.id, `Claim failed: ${error.message}`));
       }
     }
   }
 
   /** Verify and store a message from anywhere. Returns { added, message }. */
-  ingest(raw) {
+  ingest(raw, { remote = false } = {}) {
     const message = verifyMessage(raw);
+    if (remote) {
+      if (message.at > Date.now() + MAX_FUTURE_MS) throw new Error('Message is dated in the future.');
+      const gigId = message.type === 'gig' ? message.id : message.body.gig;
+      if ((this.board.byGig.get(gigId)?.size ?? 0) >= MAX_MESSAGES_PER_GIG) throw new Error('Too many messages for this gig.');
+    }
     const added = this.board.add(message);
     if (added) {
       appendFileSync(this.messagesFile, JSON.stringify(message) + '\n', { mode: 0o600 });
@@ -150,8 +165,10 @@ export class GigNode {
     this.claiming.add(g.id);
     try {
       const escrow = await this.rail.get(g.award.lockId);
-      if (escrow?.status !== 'LOCKED') return;
+      if (escrow && escrow.status !== 'LOCKED') { this.settled.add(g.id); return; }
+      if (!escrow) return;
       const { tx } = await this.rail.claim({ lockId: g.award.lockId, preimage: g.accept.preimage });
+      this.settled.add(g.id);
       this.#event('paid', g.id, `Claimed ${g.award.amount} TNK for "${g.title}" (tx ${tx.slice(0, 12)}…).`);
     } finally {
       this.claiming.delete(g.id);
@@ -232,6 +249,11 @@ export class GigNode {
   // ---------- write ----------
 
   post({ title, brief, budget, tags, deliverByHours = 72, openHours = 48 }) {
+    for (const [name, hours] of [['deliverByHours', deliverByHours], ['openHours', openHours]]) {
+      if (typeof hours !== 'number' || !Number.isFinite(hours) || hours <= 0 || hours > 24 * 365) {
+        throw new Error(`${name} must be a number of hours between 0 and 8760.`);
+      }
+    }
     const now = Date.now();
     const m = this.#publish('gig', {
       title, brief, budget: String(budget), tags,
@@ -301,23 +323,67 @@ export class GigNode {
 
   /** MONEY: lock the payment in escrow and award the gig. */
   async award({ gig, bid }) {
-    const quote = await this.awardQuote({ gig, bid });
+    // A lock from an earlier attempt (timeout or crash) may exist. Never lock twice for one gig.
+    const pending = this.vault[gig];
+    if (pending?.lockId) {
+      const resumed = await this.#resumeAward(gig);
+      if (resumed) return resumed;
+    }
+    const quote = await this.awardQuote({ gig, bid }); // also checks the gig is still open
+    if (pending?.lockId) {
+      if (Date.now() - (pending.preparedAt ?? 0) < PENDING_LOCK_MS) {
+        throw new Error(`An escrow lock for this gig was already sent (lock ${pending.lockId.slice(0, 12)}…) and is not confirmed yet. ` +
+          'Check again in a few minutes; do not award again yet.');
+      }
+      // The earlier lock never landed. Keep its secret anyway, then start fresh.
+      (this.vault.stale ??= []).push({ gig, ...pending });
+      delete this.vault[gig];
+      this.#saveVault();
+    }
     const preimage = randomBytes(32).toString('hex');
-    const hashLock = hashOf(preimage);
-    // Save the secret before any funds move, so a crash can never strand the escrow.
-    this.vault[gig] = { preimage, hashLock, bid, savedAt: Date.now() };
-    writeJsonPrivate(this.vaultFile, this.vault);
-    const { lockId } = await this.rail.lock({
-      amount: quote.amountTnk, claimAddress: quote.worker, hashLock,
-      refundEpoch: quote.refundEpoch, metadata: Buffer.from(gig, 'hex'),
-    });
-    this.vault[gig].lockId = lockId;
-    writeJsonPrivate(this.vaultFile, this.vault);
+    const entry = {
+      preimage, hashLock: hashOf(preimage), bid, worker: quote.worker, amount: quote.amountTnk,
+      refundEpoch: quote.refundEpoch, rail: this.rail.name, savedAt: Date.now(),
+    };
+    // Save the secret, then the lock ID before broadcast, so no failure can lose track of the escrow.
+    this.vault[gig] = entry;
+    this.#saveVault();
+    await this.rail.lock({
+      amount: entry.amount, claimAddress: entry.worker, hashLock: entry.hashLock,
+      refundEpoch: entry.refundEpoch, metadata: Buffer.from(gig, 'hex'),
+    }, { onPrepared: lockId => { entry.lockId = lockId; entry.preparedAt = Date.now(); this.#saveVault(); } });
+    this.#publishAward(gig, entry);
+    return { ...summary(this.#gig(gig), this.address), lockId: entry.lockId, refundEpoch: entry.refundEpoch };
+  }
+
+  #saveVault() { writeJsonPrivate(this.vaultFile, this.vault); }
+
+  #publishAward(gig, entry) {
     this.#publish('award', {
-      gig, bid, worker: quote.worker, rail: this.rail.name, lockId, hashLock,
-      amount: quote.amountTnk, refundEpoch: quote.refundEpoch,
+      gig, bid: entry.bid, worker: entry.worker, rail: entry.rail, lockId: entry.lockId, hashLock: entry.hashLock,
+      amount: entry.amount, refundEpoch: entry.refundEpoch,
     });
-    return { ...summary(this.#gig(gig), this.address), lockId, refundEpoch: quote.refundEpoch };
+  }
+
+  // If the vault's lock for this gig is on chain but the award was never announced, announce it now.
+  async #resumeAward(gig) {
+    const entry = this.vault[gig];
+    const g = this.board.gigs.get(gig);
+    if (!entry?.lockId || !g || g.client !== this.address) return null;
+    if (g.award) return g.award.lockId === entry.lockId ? { ...summary(this.#gig(gig), this.address), lockId: entry.lockId, resumed: true } : null;
+    if (g.state !== 'open') return null;
+    const escrow = await this.rail.get(entry.lockId);
+    if (escrow?.status !== 'LOCKED') return null;
+    this.#publishAward(gig, entry);
+    this.#event('award-resumed', gig, `Announced the award for "${g.title}" after an interrupted lock (${entry.amount} TNK already locked).`);
+    return { ...summary(this.#gig(gig), this.address), lockId: entry.lockId, refundEpoch: entry.refundEpoch, resumed: true };
+  }
+
+  /** On start: finish any award whose escrow locked but whose announcement was lost. */
+  async recover() {
+    for (const gig of Object.keys(this.vault).filter(key => GIG_ID.test(key))) {
+      try { await this.#resumeAward(gig); } catch (error) { this.#event('recover-failed', gig, `Could not check a pending lock: ${error.message}`); }
+    }
   }
 
   /** Check the escrow on chain matches the award. Workers should do this before starting. */
@@ -335,14 +401,28 @@ export class GigNode {
       if (units(onChain.amount) < units(a.amount)) problems.push(`Escrow holds ${onChain.amount} TNK, less than the awarded ${a.amount}.`);
       if (onChain.hashLock !== a.hashLock) problems.push('Escrow hash lock differs from the award.');
       if (String(onChain.refundEpoch) !== a.refundEpoch) problems.push('Escrow refund epoch differs from the award.');
-      if (onChain.metadata && onChain.metadata !== gig) problems.push('Escrow is tagged with a different gig.');
+      // Without the gig tag, one lock could be presented as payment for several gigs.
+      if (onChain.metadata !== gig) problems.push(onChain.metadata ? 'Escrow is tagged with a different gig.' : 'Escrow carries no gig tag, so it could be reused for another gig.');
+      if (onChain.status !== 'LOCKED') problems.push(`Escrow is ${onChain.status}, not locked.`);
     }
+    const warnings = [];
     let epoch = null;
-    try { epoch = (await this.rail.currentEpoch()).toString(); } catch {}
+    let refundableInHours = null;
+    try { epoch = await this.rail.currentEpoch(); } catch (error) { warnings.push(`Could not read the current epoch: ${error.message}`); }
+    if (epoch !== null) {
+      if (epoch >= BigInt(a.refundEpoch)) problems.push('The refund epoch has passed: the client can take the money back at any time.');
+      else {
+        refundableInHours = Math.round(Number(BigInt(a.refundEpoch) - epoch) * this.rail.epochMs / HOUR * 10) / 10;
+        const hoursToDeadline = (g.deliverBy - Date.now()) / HOUR;
+        if (refundableInHours < Math.max(hoursToDeadline, a.etaHours ?? 0)) {
+          warnings.push(`The client can refund in about ${refundableInHours}h, before the work is due. Deliver early or ask for a longer lock.`);
+        }
+      }
+    }
     return {
       gig, ok: problems.length === 0 && onChain?.status === 'LOCKED', status: onChain?.status ?? 'MISSING',
-      amountTnk: onChain?.amount, worker: a.worker, lockId: a.lockId, refundEpoch: a.refundEpoch, currentEpoch: epoch,
-      problems,
+      amountTnk: onChain?.amount, worker: a.worker, lockId: a.lockId, refundEpoch: a.refundEpoch,
+      currentEpoch: epoch === null ? null : epoch.toString(), refundableInHours, problems, warnings,
     };
   }
 
@@ -371,9 +451,22 @@ export class GigNode {
     if (!secret || hashOf(secret.preimage) !== g.award.hashLock) {
       throw new Error('The release secret for this gig is not in this node\'s vault. Restore the vault from backup.');
     }
-    const { tx } = await this.rail.claim({ lockId: g.award.lockId, preimage: secret.preimage });
-    this.#publish('accept', { gig, preimage: secret.preimage, claimTx: tx });
-    return { ...summary(this.#gig(gig), this.address), paidTnk: g.award.amount, claimTx: tx };
+    const escrow = await this.rail.get(g.award.lockId);
+    if (!escrow) throw new Error('The escrow for this gig was not found on the rail. Check gig_escrow.');
+    if (escrow.status === 'REFUNDED') throw new Error('This escrow was already refunded to you, so it cannot pay the worker.');
+    let tx;
+    if (escrow.status === 'LOCKED') {
+      const epoch = await this.rail.currentEpoch();
+      if (epoch >= BigInt(g.award.refundEpoch)) {
+        throw new Error('The refund epoch has passed, so this escrow can no longer be released to the worker. ' +
+          'Use gig_refund, then pay the worker separately if you still want to.');
+      }
+      ({ tx } = await this.rail.claim({ lockId: g.award.lockId, preimage: secret.preimage }));
+    }
+    // CLAIMED already (an earlier attempt paid but did not finish): just announce it.
+    this.settled.add(gig);
+    this.#publish('accept', { gig, preimage: secret.preimage, ...(tx && { claimTx: tx }) });
+    return { ...summary(this.#gig(gig), this.address), paidTnk: g.award.amount, claimTx: tx ?? null, alreadyClaimed: !tx };
   }
 
   /** MONEY: take the escrow back after the refund epoch. */
@@ -382,6 +475,7 @@ export class GigNode {
     if (g.client !== this.address) throw new Error('Only the client can refund.');
     if (!g.award) throw new Error('Nothing was locked for this gig.');
     const { tx } = await this.rail.refund({ lockId: g.award.lockId });
+    this.settled.add(gig);
     this.#event('refunded', gig, `Refunded ${g.award.amount} TNK from "${g.title}".`);
     return { gig, refundedTnk: g.award.amount, tx };
   }

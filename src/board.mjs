@@ -13,6 +13,7 @@ export const hashOf = preimageHex => createHash('sha256').update(Buffer.from(pre
 
 // Replay order: time, then lifecycle stage (so same-millisecond messages replay causally), then id.
 const STAGE = { gig: 0, interest: 1, bid: 2, withdraw: 3, award: 4, deliver: 5, reject: 6, accept: 7, review: 8 };
+const REVIEW_GRACE_MS = 24 * 3_600_000; // time after the deadline before unpaid or missing work counts
 const order = (a, b) => (a.at - b.at) || (STAGE[a.type] - STAGE[b.type]) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 export class Board {
@@ -41,7 +42,7 @@ export class Board {
     if (!root) return; // wait for the gig itself
     const g = {
       id: gigId, client: root.author, postedAt: root.at, ...root.body, tags: root.body.tags ?? [],
-      state: 'open', bids: [], interested: [], award: null, deliveries: [], rejections: [], accept: null, reviews: [], ignored: 0,
+      state: 'open', bids: [], bidHistory: new Map(), interested: [], award: null, deliveries: [], rejections: [], accept: null, reviews: [], ignored: 0,
     };
     for (const m of all.filter(m => m !== root).sort(order)) {
       if (!apply(g, m)) g.ignored++;
@@ -59,7 +60,7 @@ export class Board {
 
   list({ state, tag, client, worker, involving, now = Date.now(), limit = 50 } = {}) {
     let rows = [...this.gigs.values()].map(g => this.view(g, now));
-    if (state) rows = rows.filter(g => g.phase === state || g.state === state);
+    if (state) rows = rows.filter(g => g.phase === state || g.phase.startsWith(state + '-'));
     if (tag) rows = rows.filter(g => g.tags.includes(tag));
     if (client) rows = rows.filter(g => g.client === client);
     if (worker) rows = rows.filter(g => g.award?.worker === worker);
@@ -82,7 +83,7 @@ export class Board {
         r.asClient.posted++;
         if (g.state === 'completed') { r.asClient.completed++; r.asClient.paid += units(g.award.amount); }
         if (g.state === 'withdrawn') r.asClient.withdrawn++;
-        if ((g.state === 'delivered' || g.state === 'rejected') && now > g.deliverBy && g.deliveries.length) {
+        if ((g.state === 'delivered' || g.state === 'rejected') && now > g.deliverBy + REVIEW_GRACE_MS && g.deliveries.length) {
           r.asClient.deliveredUnpaid++;
         }
         for (const rev of g.reviews) if (rev.author === g.award?.worker) r.asClient.ratings.push(rev.rating);
@@ -126,13 +127,15 @@ export class Board {
   /** Track record of an address from board data, used for win-chance estimates. */
   history(address, now = Date.now()) {
     const w = { bids: 0, wins: 0, completed: 0, missed: 0, ratings: [] };
-    const c = { posted: 0, decided: 0, awarded: 0, picks: { cheapest: 0, fastest: 0, bestRecord: 0 }, awardsSeen: 0 };
+    const c = { posted: 0, decided: 0, awarded: 0, awardsSeen: 0,
+      picks: { cheapest: 0, fastest: 0, bestRecord: 0 }, comparable: { cheapest: 0, fastest: 0, bestRecord: 0 } };
     for (const g of this.gigs.values()) {
       if (g.bids.some(b => b.worker === address)) w.bids++;
       if (g.award?.worker === address) {
         w.wins++;
         if (g.state === 'completed') w.completed++;
-        else if (now > g.deliverBy + 24 * 3_600_000) w.missed++;
+        // Missed = nothing delivered by the deadline. Delivered work the client refused is not the worker's miss.
+        else if (now > g.deliverBy + REVIEW_GRACE_MS && !g.deliveries.length) w.missed++;
         for (const r of g.reviews) if (r.author === g.client) w.ratings.push(r.rating);
       }
       if (g.client === address) {
@@ -141,13 +144,24 @@ export class Board {
         if (decided) c.decided++;
         if (g.award) {
           c.awarded++;
-          const chosen = g.bids.find(b => b.id === g.award.bid);
-          if (chosen && g.bids.length > 1) {
+          // Compare against each worker's bid as it stood at award time.
+          const field = new Map();
+          for (const b of g.bidHistory.values()) if (b.at <= g.award.at) field.set(b.worker, b);
+          const chosen = g.bidHistory.get(g.award.bid);
+          if (chosen) field.set(chosen.worker, chosen);
+          const bids = [...field.values()];
+          if (chosen && bids.length > 1) {
             c.awardsSeen++;
-            const min = (key, f) => g.bids.reduce((best, b) => (f(b) < f(best) ? b : best));
-            if (min('price', b => Number(b.price)).id === chosen.id) c.picks.cheapest++;
-            if (min('eta', b => b.etaHours).id === chosen.id) c.picks.fastest++;
-            if (min('rec', b => -this.#record(b.worker, g.award.at)).id === chosen.id) c.picks.bestRecord++;
+            const record = new Map(bids.map(b => [b.worker, this.#record(b.worker, g.award.at)]));
+            // A pick counts as a preference only when the bids actually differ on that factor.
+            for (const [name, value] of [['cheapest', b => units(b.price)], ['fastest', b => BigInt(b.etaHours)],
+              ['bestRecord', b => -BigInt(record.get(b.worker))]]) {
+              const values = bids.map(value);
+              const best = values.reduce((m, v) => (v < m ? v : m));
+              if (values.every(v => v === best)) continue;
+              c.comparable[name]++;
+              if (value(chosen) === best) c.picks[name]++;
+            }
           }
         }
       }
@@ -183,8 +197,10 @@ function apply(g, m) {
     case 'bid': {
       if (isClient || g.state !== 'open' || m.at > g.expiresAt) return false;
       // A worker's newer bid replaces their older one.
+      const entry = { id: m.id, worker: m.author, price: b.price, etaHours: b.etaHours, note: b.note, actor: b.actor, at: m.at };
       g.bids = g.bids.filter(x => x.worker !== m.author);
-      g.bids.push({ id: m.id, worker: m.author, price: b.price, etaHours: b.etaHours, note: b.note, actor: b.actor, at: m.at });
+      g.bids.push(entry);
+      g.bidHistory.set(m.id, entry);
       return true;
     }
     case 'withdraw':
@@ -193,7 +209,8 @@ function apply(g, m) {
       return true;
     case 'award': {
       if (!isClient || g.state !== 'open') return false;
-      const bid = g.bids.find(x => x.id === b.bid);
+      // Any bid the worker made counts: they may have re-bid while the client was locking funds.
+      const bid = g.bidHistory.get(b.bid);
       if (!bid || bid.worker !== b.worker || units(b.amount) < units(bid.price)) return false;
       g.award = { ...b, at: m.at, etaHours: bid.etaHours };
       g.state = 'awarded';

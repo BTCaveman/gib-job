@@ -22,11 +22,18 @@ export function recordScore(h) {
 export function clientWeights(h) {
   const n = h.client.awardsSeen;
   if (!n) return { ...DEFAULT_WEIGHTS, learned: 0 };
-  const share = { price: h.client.picks.cheapest / n, record: h.client.picks.bestRecord / n, speed: h.client.picks.fastest / n };
+  const { picks, comparable } = h.client;
+  // Share of comparable awards where the client chose the best bid on that factor (prior-smoothed).
+  const rate = (hit, seen, prior) => (hit + prior * PRIOR_AWARDS) / (seen + PRIOR_AWARDS);
+  const share = {
+    price: rate(picks.cheapest, comparable.cheapest, DEFAULT_WEIGHTS.price),
+    record: rate(picks.bestRecord, comparable.bestRecord, DEFAULT_WEIGHTS.record),
+    speed: rate(picks.fastest, comparable.fastest, DEFAULT_WEIGHTS.speed),
+  };
   const total = share.price + share.record + share.speed || 1;
-  const trust = n / (n + PRIOR_AWARDS);
+  // The prior inside rate() already pulls toward the defaults when there are few awards.
   const w = {};
-  for (const k of Object.keys(DEFAULT_WEIGHTS)) w[k] = (1 - trust) * DEFAULT_WEIGHTS[k] + trust * (share[k] / total);
+  for (const k of Object.keys(DEFAULT_WEIGHTS)) w[k] = share[k] / total;
   return { ...w, learned: n };
 }
 
@@ -52,6 +59,8 @@ export function estimateOdds(board, gigId, worker, what = {}, now = Date.now()) 
   if (price === undefined || etaHours === undefined) {
     throw new Error('You have not bid yet. Pass price and etaHours to estimate a hypothetical bid.');
   }
+  if (typeof price !== 'string' || !/^\d{1,12}(\.\d{1,18})?$/.test(price) || units(price) <= 0n) throw new Error('price must be a positive TNK amount like "2.5".');
+  if (!Number.isSafeInteger(etaHours) || etaHours < 1) throw new Error('etaHours must be a whole number of hours, at least 1.');
   const bids = [...g.bids.filter(b => b.worker !== worker), { worker, price: String(price), etaHours, you: true }];
 
   const histories = new Map(bids.map(b => [b.worker, board.history(b.worker, now)]));

@@ -52,6 +52,19 @@ node bin/gigboard.mjs config limits.maxAwardTnk 25
 
 Mainnet is refused in v0.1.
 
+## Known limitations (v0.2)
+
+- **Unverified escrow on public testnet.** The `trac-htlc` rail is tested against a simulated RPC only. Native HTLC
+  availability on public testnet is unconfirmed.
+- **Workers carry the refusal risk.** A client can decline good work and refund after the deadline. Reputation
+  (`deliveredUnpaid`) is the only deterrent; there is no dispute process yet.
+- **Reputation and odds can be gamed.** Identities are free, and award amounts in reputation come from signed
+  board messages, not from the chain. Odds are a guide.
+- **agent / human / team is self-declared.**
+- **Epoch timing.** Refund epochs are computed from the network's configured epoch interval. If real epochs run
+  faster, the refund window is shorter. Workers should check `gig_escrow` → `refundableInHours`.
+- **Mock rail.** The practice ledger is a local file. Several nodes sharing one file can race.
+
 ## Files
 
 `~/.gig-board/`: `wallet/keypair.json` (Trac wallet), `vault.json` (escrow release secrets, **back it up**),
