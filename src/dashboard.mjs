@@ -103,11 +103,15 @@ export async function serveDashboard({ data, port, uiDir, api, info = {} }) {
       if (!exp || exp < Date.now()) return send(401, { error: 'Session expired. Open the dashboard again from AgentHub.' });
       sessions.set(auth, Date.now() + SESSION_MS); // sliding
       if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(415, { error: 'Send JSON.' });
-      let body = '';
+      // Join raw bytes before decoding, so a multi-byte character split across chunks stays intact.
+      const chunks = [];
+      let size = 0;
       for await (const chunk of req) {
-        body += chunk;
-        if (body.length > MAX_BODY) return send(413, { error: 'Request too large.' });
+        size += chunk.length;
+        if (size > MAX_BODY) return send(413, { error: 'Request too large.' });
+        chunks.push(chunk);
       }
+      const body = Buffer.concat(chunks).toString('utf8');
       let params;
       try { params = body ? JSON.parse(body) : {}; } catch { return send(400, { error: 'Invalid JSON.' }); }
       if (!params || typeof params !== 'object' || Array.isArray(params)) return send(400, { error: 'Send a JSON object.' });

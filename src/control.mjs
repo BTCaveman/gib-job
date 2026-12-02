@@ -25,11 +25,15 @@ export async function serveControl(node, { data, onShutdown, extra = {} }) {
     const auth = Buffer.from(req.headers.authorization ?? '');
     const want = Buffer.from('Bearer ' + token);
     if (auth.length !== want.length || !timingSafeEqual(auth, want)) return reply(401, { error: 'Unauthorized.' });
-    let body = '';
+    // Join raw bytes before decoding, so a multi-byte character split across chunks stays intact.
+    const chunks = [];
+    let size = 0;
     for await (const chunk of req) {
-      body += chunk;
-      if (body.length > 64 * 1024) return reply(413, { error: 'Request too large.' });
+      size += chunk.length;
+      if (size > 64 * 1024) return reply(413, { error: 'Request too large.' });
+      chunks.push(chunk);
     }
+    const body = Buffer.concat(chunks).toString('utf8');
     let request;
     try { request = JSON.parse(body); } catch { return reply(400, { error: 'Invalid JSON.' }); }
     if (request.method === 'shutdown') {

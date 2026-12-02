@@ -39,7 +39,7 @@ export const clear = el => { el.replaceChildren(); return el; };
 // ---------- state ----------
 const BASE = {
   theme: 'system', accent: '#5b6cff', density: 'cozy', font: 'system', scale: 1, radius: 10, motion: 'auto', sidebar: 'expanded',
-  time: 'relative', address: 'short', decimals: 4, refreshSec: 15, home: null, zebra: false,
+  time: 'relative', address: 'short', decimals: 4, refreshSec: 15, home: '', zebra: false,
   aliases: {}, layouts: {}, tables: {}, views: {}, pinned: [], watch: [],
 };
 export const ACCENTS = ['#5b6cff', '#7c3aed', '#db2777', '#e11d48', '#ea580c', '#d97706', '#16a34a', '#0d9488', '#0891b2', '#2563eb', '#475569'];
@@ -66,7 +66,30 @@ export async function api(name, params = {}) {
 }
 
 // ---------- prefs ----------
+/** Repair settings from disk or an import: wrong types fall back to the defaults, numbers are clamped. */
+const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+export function normalize(saved, defaults) {
+  const out = { ...defaults };
+  if (!isObj(saved)) return out;
+  for (const [k, v] of Object.entries(saved)) {
+    const d = defaults[k];
+    if (d === undefined) { out[k] = v; continue; }
+    if (Array.isArray(d)) out[k] = Array.isArray(v) ? (d.length ? v : v.filter(x => typeof x === 'string')) : d;
+    else if (isObj(d)) out[k] = isObj(v) ? normalize(v, d) : d;
+    else if (typeof d === 'number') out[k] = Number.isFinite(Number(v)) ? Number(v) : d;
+    else if (typeof d === 'boolean') out[k] = typeof v === 'boolean' ? v : d;
+    else if (typeof d === 'string') out[k] = typeof v === 'string' ? v : d;
+    else out[k] = v;
+  }
+  if (!('decimals' in defaults)) return out;
+  out.decimals = Math.min(8, Math.max(0, Math.round(out.decimals)));
+  out.refreshSec = Math.min(3600, Math.max(0, out.refreshSec));
+  out.scale = Math.min(1.4, Math.max(0.8, out.scale));
+  out.radius = Math.min(20, Math.max(0, out.radius));
+  return out;
+}
 export const prefs = () => state.prefs;
+export const asList = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : []);
 export function setPref(path, value, { render = true } = {}) {
   const keys = path.split('.');
   let target = state.prefs;
@@ -288,7 +311,9 @@ export function drawer(title, render, { actions } = {}) {
   const remove = onTop(wrap, () => closeDrawer());
   drawerState = { wrap, body, titleEl, render, remove };
   const draw = async () => {
+    const panel = body.parentElement, top = panel?.scrollTop ?? 0;
     try { await render(body, t => { titleEl.textContent = t; }); } catch (e) { clear(body).append(h('div', { class: 'note bad', text: e.message })); }
+    if (panel) panel.scrollTop = top;
   };
   drawerState.draw = draw;
   draw();
@@ -319,7 +344,12 @@ export function closeMenus() { closeMenus.current?.(); closeMenus.current = null
  * columns: [{key, label, align, value: row => sortable, render: row => node|string, hidden: true (off by default), wrap}]
  */
 export function table({ id, columns, rows, onRow, rowKey = r => r.id, empty = 'Nothing here yet.', pinned = [], pageSize = 25 }) {
-  const saved = getPref('tables.' + id, {});
+  const rawSaved = getPref('tables.' + id, {});
+  const saved = isObj(rawSaved) ? rawSaved : {};
+  if (!Array.isArray(saved.cols)) delete saved.cols;
+  if (!isObj(saved.sort) || typeof saved.sort.key !== 'string') delete saved.sort;
+  if (![10, 25, 50, 100].includes(saved.size)) delete saved.size;
+  if (!Number.isInteger(saved.page)) delete saved.page;
   const order = (saved.cols ?? columns.filter(c => !c.hidden).map(c => c.key)).filter(k => !columns.find(c => c.key === k)?.fixed);
   const visible = [...columns.filter(c => c.fixed), ...order.map(k => columns.find(c => c.key === k)).filter(Boolean)];
   const sort = saved.sort ?? null;
@@ -404,7 +434,7 @@ let customizing = false;
  * defs: [{id, title, size, render: async (body, ctx) => void, actions?}]
  */
 export function widgets(container, layoutId, defs) {
-  const saved = getPref('layouts.' + layoutId, []);
+  const saved = asList(getPref('layouts.' + layoutId)).filter(x => typeof x.id === 'string');
   const merged = [...saved.filter(s => defs.some(d => d.id === s.id)),
     ...defs.filter(d => !saved.some(s => s.id === d.id)).map(d => ({ id: d.id, size: d.size, hidden: d.hidden ?? false }))];
   const save = list => setPref('layouts.' + layoutId, list);
@@ -502,6 +532,7 @@ function liveDot() {
 
 function busy() {
   const a = document.activeElement;
+  if (document.querySelector('.menu')) return true;
   return stack.length > (drawerState ? 1 : 0) ? true : !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'checkbox');
 }
 function schedule() {
@@ -620,7 +651,7 @@ async function settingsPage(page) {
     row('Decimals', 'For TNK amounts.', h('select', { onchange: e => setPref('decimals', Number(e.target.value)) }, [0, 2, 4, 6, 8].map(n => h('option', { value: n, selected: n === p.decimals, text: String(n) })))),
     row('Live updates', null, h('select', { onchange: e => { setPref('refreshSec', Number(e.target.value)); schedule(); } },
       [[0, 'Manual'], [5, 'Every 5 s'], [15, 'Every 15 s'], [30, 'Every 30 s'], [60, 'Every minute'], [300, 'Every 5 minutes']].map(([v, l]) => h('option', { value: v, selected: v === Number(p.refreshSec), text: l })))),
-    row('Start page', null, h('select', { onchange: e => setPref('home', e.target.value || null) },
+    row('Start page', null, h('select', { onchange: e => setPref('home', e.target.value) },
       [h('option', { value: '', text: routes[0].label + ' (default)' }), ...routes.slice(1).map(r => h('option', { value: r.id, selected: p.home === r.id, text: r.label }))]))));
   const nickList = h('div');
   const drawNicks = () => {
@@ -676,7 +707,7 @@ function importPrefs() {
       let next;
       try { next = JSON.parse(ta.value); } catch { throw new Error('That is not valid JSON.'); }
       if (!next || typeof next !== 'object' || Array.isArray(next)) throw new Error('Settings must be a JSON object.');
-      state.prefs = { ...BASE, ...(app.defaults ?? {}), ...next };
+      state.prefs = normalize(next, { ...BASE, ...(app.defaults ?? {}) });
       setPref('theme', state.prefs.theme);
       schedule();
       toast('Imported', 'ok');
@@ -705,7 +736,7 @@ export async function boot(definition) {
     document.body.replaceChildren(h('div', { class: 'locked card' }, h('div', { class: 'body', text: e.message })));
     return;
   }
-  state.prefs = { ...BASE, ...(app.defaults ?? {}), ...saved };
+  state.prefs = normalize(saved, { ...BASE, ...(app.defaults ?? {}) });
   applyLook();
   els.nav = h('nav', { class: 'navs' });
   els.title = h('h1');

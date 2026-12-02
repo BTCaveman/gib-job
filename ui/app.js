@@ -1,7 +1,7 @@
 // Gig Board dashboard: the whole gig lifecycle for the owner. Money actions need the amount typed back.
 import {
   h, clear, api, boot, prefs, setPref, getPref, fmt, addr, alias, chip, card, stat, kv, btn, seg, field, row, bars, gauge, columns,
-  table, widgets, customizeButton, drawer, closeDrawer, modal, toast, copyText, go, nicknameDialog, rerender,
+  table, widgets, customizeButton, normalize, asList, drawer, closeDrawer, modal, toast, copyText, go, nicknameDialog, rerender,
 } from './core.js';
 
 const PHASES = ['open', 'awarded', 'delivered', 'rejected', 'completed', 'expired', 'withdrawn'];
@@ -137,7 +137,7 @@ function actionsFor(g) {
   if (p === 'completed' && ['client', 'worker'].includes(g.you) && !g.reviews?.some(r => r.author === you)) {
     acts.push(btn('Review…', () => reviewFlow(g), { kind: 'primary' }));
   }
-  acts.push(btn('Nickname client', () => nicknameDialog(g.client).then(() => redraw(g.id)), { kind: 'ghost' }));
+  if (g.client !== you) acts.push(btn('Nickname client', () => nicknameDialog(g.client).then(() => redraw(g.id)), { kind: 'ghost' }));
   return card('Actions', h('div', { class: 'toolbar' }, acts));
 }
 
@@ -288,7 +288,7 @@ export async function postFlow() {
 
 // ---------- pages ----------
 async function overviewPage(page) {
-  const o = await overview(true);
+  const o = await overview();
   const m = o.me, r = m.reputation;
   const active = o.mine.filter(g => ['awarded', 'delivered', 'rejected'].includes(base(g.phase)));
   if (practice() && !prefs().hidePracticeNote) page.append(h('div', { class: 'note small' }, 'Practice rail: balances and payments are play money. ', btn('Hide', () => setPref('hidePracticeNote', true), { kind: 'ghost sm' })));
@@ -351,10 +351,10 @@ function gigColumns(you) {
 }
 
 async function explorePage(page) {
-  const o = await overview(true);
-  const f = getPref('filters.gigs', { q: '', phase: 'open', tag: '', minCredit: 0, minBudget: '', mine: false, mineTags: false });
+  const o = await overview();
+  const f = normalize(getPref('filters.gigs'), { q: '', phase: 'open', tag: '', minCredit: 0, minBudget: '', mine: false, mineTags: false });
   const setF = patch => setPref('filters.gigs', { ...f, ...patch, }, { render: true });
-  const views = getPref('views.gigs', []);
+  const views = asList(getPref('views.gigs')).filter(v => typeof v.name === 'string');
   const allTags = [...new Set(o.gigs.flatMap(g => g.tags))].sort();
   page.append(h('div', { class: 'toolbar' },
     h('input', { type: 'search', placeholder: 'Search title, client or nickname', value: f.q, onchange: e => setF({ q: e.target.value }) }),
@@ -387,14 +387,14 @@ async function explorePage(page) {
 }
 function manageViews(kind) {
   const list = h('div', { class: 'list' });
-  const draw = () => clear(list).append(...getPref('views.' + kind, []).map(v => h('div', { class: 'toolbar' }, h('span', { class: 'grow', text: v.name }),
-    btn('Delete', () => { setPref('views.' + kind, getPref('views.' + kind, []).filter(x => x.name !== v.name)); draw(); }, { kind: 'sm danger' }))));
+  const draw = () => clear(list).append(...asList(getPref('views.' + kind)).map(v => h('div', { class: 'toolbar' }, h('span', { class: 'grow', text: v.name }),
+    btn('Delete', () => { setPref('views.' + kind, asList(getPref('views.' + kind)).filter(x => x.name !== v.name)); draw(); }, { kind: 'sm danger' }))));
   draw();
   modal('Saved views', list);
 }
 
 async function workPage(page) {
-  const o = await overview(true);
+  const o = await overview();
   const role = getPref('workRole', 'all');
   const layout = getPref('workView', 'board');
   page.append(h('div', { class: 'toolbar' },
@@ -417,7 +417,7 @@ async function workPage(page) {
 }
 
 async function inboxPage(page) {
-  const o = await overview(true);
+  const o = await overview();
   const kinds = [...new Set(o.inbox.map(e => e.kind))];
   const muted = prefs().mutedKinds ?? [];
   const k = getPref('inboxKind', 'all');

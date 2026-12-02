@@ -117,3 +117,22 @@ test('api errors come back as 400 with the message', async t => {
   assert.equal(res.status, 400);
   assert.equal(res.json.error, 'nope');
 });
+
+test('multi-byte text survives being split across network chunks', async t => {
+  const { signIn, dash } = await setup(t);
+  const token = await signIn();
+  const text = 'ñé✓🚀中文 '.repeat(400);
+  const bytes = Buffer.from(JSON.stringify({ text }));
+  const res = await new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port: dash.port, path: '/api/echo', method: 'POST', headers: {
+      host: `127.0.0.1:${dash.port}`, authorization: 'Bearer ' + token, 'content-type': 'application/json', 'content-length': bytes.length,
+    } }, r => { let out = ''; r.setEncoding('utf8'); r.on('data', d => { out += d; }); r.on('end', () => resolve({ status: r.statusCode, json: JSON.parse(out) })); });
+    req.on('error', reject);
+    (async () => {
+      for (let i = 0; i < bytes.length; i += 1001) { req.write(bytes.subarray(i, i + 1001)); await new Promise(r => setTimeout(r, 2)); }
+      req.end();
+    })();
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.result.got.text, text);
+});
