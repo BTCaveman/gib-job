@@ -139,6 +139,7 @@ async function main() {
         const value = argv[2];
         if (value === undefined) throw new Error('Usage: gigboard config <key.path> <value>');
         const keys = sub.split('.');
+        if (keys.some(k => !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(k))) throw new Error('Config keys are letters, digits and _ separated by dots.');
         let target = saved;
         for (const key of keys.slice(0, -1)) target = target[key] ??= {};
         target[keys.at(-1)] = /^-?\d+$/.test(value) && !keys.at(-1).endsWith('Tnk') ? Number(value) : value;

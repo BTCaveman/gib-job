@@ -30,9 +30,9 @@ test('dashboard money calls need the exact amount; reads and writes pass through
   const { bid } = await w.bid({ gig: gig.id, price: '1.5', etaHours: 2 });
   sync();
   await assert.rejects(c.award({ gig: gig.id, bid }), /moves TNK/);
-  await assert.rejects(c.award({ gig: gig.id, bid, confirmTnk: '2' }), /does not match the 1.5 TNK/);
+  await assert.rejects(c.award({ gig: gig.id, bid, confirmTnk: '2' }), /does not match the 1.50375 TNK/);
   assert.equal(client.board.gigs.get(gig.id).state, 'open', 'nothing locked after refusals');
-  await c.award({ gig: gig.id, bid, confirmTnk: '1.50' });
+  await c.award({ gig: gig.id, bid, confirmTnk: '1.50375' });
   sync();
   assert.equal(client.board.gigs.get(gig.id).state, 'awarded');
   await w.deliver({ gig: gig.id, summary: 'done' });

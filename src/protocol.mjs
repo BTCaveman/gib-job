@@ -9,7 +9,15 @@ const tracAddress = fromMsb('trac-crypto-api').address;
 
 export const PROTOCOL = 'gig-board/v1';
 export const MAX_MESSAGE_BYTES = 8 * 1024;
-export const TYPES = ['gig', 'interest', 'bid', 'withdraw', 'award', 'deliver', 'accept', 'reject', 'review', 'link'];
+export const TYPES = ['gig', 'interest', 'bid', 'withdraw', 'award', 'deliver', 'accept', 'reject', 'review', 'link',
+  'seal', 'dispute', 'answer', 'ruling'];
+// Disputes (v0.7): a client may name an arbiter when hiring and seal the escrow's release secret to the arbiter's key.
+// The arbiter's node confirms the seal opens (seal). After a rejection, or when the client stays silent past the
+// deadline, the worker can open a dispute; the client can answer; the arbiter rules. A ruling for the worker reveals
+// the secret, which can only release the escrow to the worker. A ruling for the client lets the escrow run out to
+// a refund. Without an arbiter a dispute is still a signed public record.
+export const DECISIONS = ['worker', 'client'];
+export const SEALED_HEX = 160; // crypto_box_seal of a 32-byte secret: 32 + 48 bytes
 // A link says "the author also controls body.address". It carries a proof signed by that address's key,
 // so nobody can claim someone else's standing (for example a Trac-whitelisted validator wallet).
 // Self-declared: who will do the work. Unverifiable on an open network; shown as declared.
@@ -43,6 +51,9 @@ function signingBytes(message) {
 export function messageId(message) {
   return sha256(canonical(unsigned(message)));
 }
+
+/** Raw 32-byte ed25519 public key of a Trac address. */
+export const publicKeyOf = address => Buffer.from(tracAddress.decode(address));
 
 // Raw ed25519 public key -> KeyObject (SPKI DER prefix for ed25519).
 const ED25519_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
@@ -146,11 +157,34 @@ const BODY = {
   },
   withdraw(b) { only(b, ['gig']); hex64(b.gig, 'gig'); },
   award(b) {
-    only(b, ['gig', 'bid', 'worker', 'rail', 'lockId', 'hashLock', 'amount', 'refundEpoch']);
+    only(b, ['gig', 'bid', 'worker', 'rail', 'lockId', 'hashLock', 'amount', 'refundEpoch', 'arbiter', 'sealed']);
     hex64(b.gig, 'gig'); hex64(b.bid, 'bid'); address(b.worker, 'worker');
     str(b.rail, 'rail', 32); hex64(b.lockId, 'lockId'); hex64(b.hashLock, 'hashLock');
     amount(b.amount, 'amount');
     if (typeof b.refundEpoch !== 'string' || !/^\d{1,20}$/.test(b.refundEpoch)) throw new Error('refundEpoch must be an integer string.');
+    if ((b.arbiter === undefined) !== (b.sealed === undefined)) throw new Error('arbiter and sealed go together.');
+    if (b.arbiter !== undefined) {
+      address(b.arbiter, 'arbiter');
+      if (b.arbiter === b.worker) throw new Error('The worker cannot be the arbiter.');
+      if (typeof b.sealed !== 'string' || !new RegExp(`^[a-f0-9]{${SEALED_HEX}}$`).test(b.sealed)) throw new Error(`sealed must be ${SEALED_HEX} hex characters.`);
+    }
+  },
+  // Bound to one escrow (lockId), so a confirmation cannot vouch for a different award of the same gig.
+  seal(b) { only(b, ['gig', 'lockId', 'ok']); hex64(b.gig, 'gig'); hex64(b.lockId, 'lockId'); if (typeof b.ok !== 'boolean') throw new Error('ok must be true or false.'); },
+  dispute(b) {
+    only(b, ['gig', 'statement', 'link', 'contentHash']);
+    hex64(b.gig, 'gig'); str(b.statement, 'statement', 4000);
+    str(b.link, 'link', 500, { optional: true });
+    if (b.contentHash !== undefined) hex64(b.contentHash, 'contentHash');
+  },
+  answer(b) { only(b, ['gig', 'statement']); hex64(b.gig, 'gig'); str(b.statement, 'statement', 4000); },
+  ruling(b) {
+    only(b, ['gig', 'decision', 'note', 'preimage']);
+    hex64(b.gig, 'gig');
+    if (!DECISIONS.includes(b.decision)) throw new Error(`decision must be one of ${DECISIONS.join(', ')}.`);
+    str(b.note, 'note', 1000, { optional: true });
+    if (b.decision === 'worker') hex64(b.preimage, 'preimage');
+    else if (b.preimage !== undefined) throw new Error('A ruling for the client carries no preimage.');
   },
   deliver(b) {
     only(b, ['gig', 'summary', 'link', 'contentHash']);
@@ -186,4 +220,5 @@ export function validateShape(message) {
   if (!message.body || typeof message.body !== 'object' || Array.isArray(message.body)) throw new Error('Missing body.');
   BODY[message.type](message.body);
   if (message.type === 'link' && message.body.address === message.author) throw new Error('An address cannot link to itself.');
+  if (message.type === 'award' && message.body.arbiter === message.author) throw new Error('The client cannot be the arbiter.');
 }

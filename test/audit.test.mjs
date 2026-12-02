@@ -41,7 +41,7 @@ test('#1 lock confirmed late: retrying the award resumes it instead of locking t
   const result = await s.client.award({ gig: s.gig, bid: s.bid });
   assert.equal(result.resumed, true);
   assert.equal(s.escrows().length, 1, 'exactly one escrow');
-  assert.equal(Number(await s.client.rail.balance()), Number(before) - 2);
+  assert.equal(Number(await s.client.rail.balance()), Number(before) - 2.005, 'price plus the 0.25% fee, once');
   assert.equal(s.client.board.gigs.get(s.gig).award.lockId, s.escrows()[0].lockId);
 });
 

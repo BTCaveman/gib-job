@@ -6,7 +6,7 @@
 //   - It flows along completed gigs ("I paid you" or "you paid me"), halving at every hop, up to 4 hops.
 //   - A gig counts fully only when its payment was verified on the settlement rail (claimed by the worker,
 //     for the gig, for the awarded amount). Unverified completions count a little.
-//   - An address with no trusted counterparty is capped at 549 ("unproven"), however good its record looks.
+//   - An address with no trusted counterparty is capped at 549 ("new"), however good its record looks.
 //   - Chain standing, read from the Trac network: an address Trac has whitelisted (directly or through a wallet it
 //     proved it controls) gets a bonus, is not capped, and passes on half trust like an anchor, because Trac's
 //     whitelisting is a vetting step that fake wallets cannot get for free. Staked TNK adds a little.
@@ -26,7 +26,8 @@ const RATING_PRIOR = { value: 0.6, weight: 2 };
 export const UNCONNECTED_CAP = 549;
 export const STANDING = Object.freeze({ whitelisted: 40, validator: 40, stakeMax: 20, stakeFullTnk: 10, seedTrust: 0.5 });
 export const WEIGHTS = Object.freeze({ reliability: 0.35, quality: 0.15, volume: 0.15, tenure: 0.10, network: 0.25 });
-export const TIERS = Object.freeze([[850, 'excellent'], [700, 'good'], [550, 'established'], [250, 'unproven'], [0, 'risky']]);
+// Names match what people see in both dashboards. Before v0.7 they were risky, unproven and established.
+export const TIERS = Object.freeze([[850, 'excellent'], [700, 'good'], [550, 'fair'], [250, 'new'], [0, 'caution']]);
 
 export const tierOf = score => TIERS.find(([min]) => score >= min)[1];
 
@@ -94,7 +95,7 @@ export class CreditModel {
     const trust = this.#trustWithout(address);
     const mine = this.byAddress.get(address) ?? [];
     let goods = 0, bads = 0, ratedWeight = 0, ratingSum = 0, volume = 0, firstCompleted = null;
-    const counts = { completed: 0, verified: 0, missed: 0, unpaid: 0, counterparties: 0, trustedCounterparties: 0 };
+    const counts = { completed: 0, verified: 0, missed: 0, unpaid: 0, conflicting: 0, disputesLost: 0, counterparties: 0, trustedCounterparties: 0 };
     const counterparties = new Set();
     for (const o of mine) {
       const asWorker = o.worker === address;
@@ -109,13 +110,22 @@ export class CreditModel {
         volume += weight * Number(units(o.amount) / 10n ** 12n) / 1e6;
         const rating = asWorker ? o.workerRating : o.clientRating;
         if (rating !== null) { ratedWeight += weight; ratingSum += weight * rating / 5; }
-        firstCompleted = Math.min(firstCompleted ?? o.at, o.at);
+        const since = Math.max(o.at, o.seenAt ?? o.at); // a backdated record earns no extra age
+        firstCompleted = Math.min(firstCompleted ?? since, since);
       } else if (o.kind === 'missed' && asWorker) {
         counts.missed++;
         bads += o.recency;
       } else if (o.kind === 'unpaid' && !asWorker) {
         counts.unpaid++;
         bads += (o.rejected ? REJECTED_UNPAID : 1) * o.recency;
+      } else if (o.kind === 'conflicting' && !asWorker) {
+        counts.conflicting++;
+        bads += o.recency;
+      } else if (o.kind === 'dispute' && o.against === (asWorker ? 'worker' : 'client')) {
+        // A ruling counts only as much as you trust the arbiter: the client picks the arbiter, so a made-up one could
+        // otherwise be used to mark an honest worker.
+        const weight = Math.min(1, trust.get(o.arbiter) ?? 0);
+        if (weight > 0) { counts.disputesLost++; bads += weight * o.recency; }
       }
     }
     // Network: chance-style combination of vouches from counterparties that the anchors trust.
@@ -176,13 +186,15 @@ const round = x => Math.round(x * 1000) / 1000;
 
 function reasons(c, f, capped, isAnchor) {
   const out = [];
-  if (!c.completed && !c.missed && !c.unpaid) out.push('No finished gigs yet, so this is the starting score for a new address.');
+  if (!c.completed && !c.missed && !c.unpaid && !c.conflicting && !c.disputesLost) out.push('No finished gigs yet, so this is the starting score for a new address.');
   if (c.completed) {
     out.push(`${c.completed} completed gig${c.completed === 1 ? '' : 's'}, ${c.verified} with payment verified on chain.`);
     if (c.verified < c.completed) out.push('Unverified completions count only a little: the payment could not be confirmed on this node\'s rail.');
   }
-  if (c.missed) out.push(`Missed ${c.missed} delivery deadline${c.missed === 1 ? '' : 's'} as a worker.`);
+  if (c.missed) out.push(`Missed ${c.missed} delivery deadline${c.missed === 1 ? '' : 's'} as a worker (nothing delivered on time).`);
   if (c.unpaid) out.push(`Left delivered work unpaid on ${c.unpaid} gig${c.unpaid === 1 ? '' : 's'} as a client.`);
+  if (c.conflicting) out.push(`Hired with conflicting payments on ${c.conflicting} gig${c.conflicting === 1 ? '' : 's'} as a client.`);
+  if (c.disputesLost) out.push(`Lost ${c.disputesLost} dispute${c.disputesLost === 1 ? '' : 's'} decided by an arbiter you trust.`);
   if (c.counterparties) out.push(`Worked with ${c.counterparties} different address${c.counterparties === 1 ? '' : 'es'}, ${c.trustedCounterparties} connected to your trust network.`);
   if (capped) out.push(`Capped at ${UNCONNECTED_CAP}: no counterparty is connected to you or your trust anchors, so this record cannot be corroborated.`);
   if (isAnchor) out.push('This address is one of your trust anchors; its own score still has to come from others.');

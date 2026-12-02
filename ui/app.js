@@ -12,13 +12,17 @@ const late = p => p.endsWith('-overdue');
 const STATUS = {
   open: ['Taking offers', 'open'], awarded: ['In progress', 'work'], rejected: ['Sent back', 'warn'], delivered: ['Waiting for review', 'review'],
   completed: ['Done', 'done'], withdrawn: ['Withdrawn', 'closed'], expired: ['Closed', 'closed'],
+  disputed: ['In dispute', 'warn'], refused: ['Ruled for the client', 'closed'],
 };
-const TRUST = { excellent: 'Excellent', good: 'Good', established: 'Fair', unproven: 'New', risky: 'Caution' };
+// Tier names from v0.7 on, plus the older names an older Agent Credit may still send.
+const TRUST = { excellent: 'Excellent', good: 'Good', fair: 'Fair', new: 'New', caution: 'Caution', established: 'Fair', unproven: 'New', risky: 'Caution' };
 const KIND = {
   bid: ['New offer', '💬'], award: ['You were hired', '🎉'], delivery: ['Work delivered', '📦'], rejected: ['Sent back', '↩'],
   accepted: ['Paid', '✅'], 'claim-failed': ['Payment problem', '⚠'], review: ['New review', '⭐'],
+  dispute: ['Dispute', '⚖'], ruling: ['Ruling', '⚖'], seal: ['Arbiter check', '🔒'], arbiter: ['You’re the arbiter', '⚖'],
+  'arbiter-off': ['Named as arbiter', '⚖'], refunded: ['Refunded', '↩'], 'award-resumed': ['Hiring finished', '🎉'], 'recover-failed': ['Payment check failed', '⚠'],
 };
-const ROLE = { client: 'You’re hiring', worker: 'You’re doing it', bidder: 'You made an offer', viewer: '' };
+const ROLE = { client: 'You’re hiring', worker: 'You’re doing it', bidder: 'You made an offer', arbiter: 'You’re the arbiter', viewer: '' };
 
 // ---------- state ----------
 let cache = { o: null, at: 0 };
@@ -118,7 +122,7 @@ function stepper(g) {
     return h('div', { class: 'stepper closed' }, h('span', { text: p === 'withdrawn' ? 'The client withdrew this gig.' : 'Offers closed without anyone hired.' }));
   }
   // Steps before `next` are done; `next` is what happens next (all done once paid).
-  const next = { open: 1, awarded: 2, rejected: 2, delivered: 3, completed: 4 }[p] ?? 1;
+  const next = { open: 1, awarded: 2, rejected: 2, delivered: 3, disputed: 3, refused: 3, completed: 4 }[p] ?? 1;
   const steps = ['Posted', 'Hired', p === 'rejected' ? 'Redo delivery' : 'Delivered', 'Paid'];
   return h('ol', { class: 'stepper', 'aria-label': 'Progress' }, steps.map((s, i) => h('li', {
     class: (i < next ? 'done' : i === next ? 'now' : '') + (p === 'rejected' && i === 2 ? ' back' : ''),
@@ -171,9 +175,10 @@ async function gigPage(page, id) {
         g.award ? [h('dt', { text: 'Worker' }), h('dd', null, who(g.award.worker))] : null,
         h('dt', { text: 'Posted' }), h('dd', null, fmt.time(g.postedAt)),
         p === 'open' ? [h('dt', { text: 'Offers close' }), h('dd', null, fmt.time(g.expiresAt))] : null,
-        ['open', 'awarded', 'rejected', 'delivered'].includes(p) ? [h('dt', { text: 'Due' }), h('dd', null, fmt.time(g.deliverBy))] : null,
+        ['open', 'awarded', 'rejected', 'delivered'].includes(p) ? [h('dt', { text: 'Due' }), h('dd', null, fmt.time(g.dueBy ?? g.deliverBy))] : null,
         g.payment ? [h('dt', { text: 'Payment' }), h('dd', { text: practice() && g.payment.status !== 'verified' ? 'Practice money'
-          : ({ verified: 'Confirmed on the Trac Network', failed: 'Not found on the network', unverifiable: 'Practice money', unchecked: 'Not checked yet' })[g.payment.status] ?? g.payment.status })] : null,
+          : ({ verified: 'Confirmed on the Trac Network', failed: 'Not found on the network', unverifiable: 'Practice money', unchecked: 'Not checked yet',
+            'no-fee': 'Paid without the Gig Board fee (counts as unverified)' })[g.payment.status] ?? g.payment.status })] : null,
         h('dt', { text: 'Gig ID' }), h('dd', null, h('button', { class: 'linklike mono', type: 'button', title: 'Copy', text: g.id.slice(0, 12) + '…', onclick: () => copyText(g.id) }))),
       { cls: 'side-col' })),
     offers(g, you),
@@ -195,20 +200,40 @@ function nextStep(g, you) {
     if (p === 'open') return box('act', `Choose who to hire (${g.bids.length} offer${g.bids.length === 1 ? '' : 's'})`, 'Compare the offers below. Hiring locks the payment safely until you accept the work.',
       [btn('See offers ↓', () => document.getElementById('offers')?.scrollIntoView({ behavior: 'smooth' }), { kind: 'primary' }), btn('Withdraw gig', () => withdrawFlow(g), { kind: 'ghost' })]);
     if (p === 'awarded') return box(late(g.phase) ? 'warn' : 'wait', late(g.phase) ? 'The work is late' : `${nameOf(g.award.worker)} is working on it`,
-      late(g.phase) ? 'You can keep waiting, or take the payment back once the refund time arrives.' : h('span', null, 'It’s due ', fmt.time(g.deliverBy), '. The payment stays locked until you accept.'),
+      late(g.phase) ? 'You can keep waiting, or take the payment back once the refund time arrives.' : h('span', null, 'It’s due ', fmt.time(g.dueBy ?? g.deliverBy), '. The payment stays locked until you accept.'),
       [btn('Refund…', () => moneyFlow('refund', g), { kind: 'ghost' })]);
-    if (p === 'rejected') return box('wait', 'Waiting for a new delivery', h('span', null, 'You sent the work back. They can deliver again until the deadline (', fmt.time(g.deliverBy), ').'),
+    if (p === 'rejected') return box('wait', 'Waiting for a new delivery', h('span', null, 'You sent the work back. They can deliver again until the deadline (', fmt.time(g.dueBy ?? g.deliverBy), ').'),
       [btn('Refund…', () => moneyFlow('refund', g), { kind: 'ghost' })]);
     if (p === 'delivered') return box('act', 'Check the work', `If it’s right, accept it and ${amount} TNK goes to ${nameOf(g.award.worker)}. If not, send it back with a note.`,
       [btn(`Accept and pay ${amount} TNK`, () => moneyFlow('accept', g), { kind: 'money' }), btn('Send back…', () => rejectFlow(g))]);
+    if (p === 'disputed') return box('warn', 'The worker disputed this', g.award.arbiter
+      ? `Answer with your side. ${nameOf(g.award.arbiter)} (the arbiter you chose) will rule. You can still accept and pay.`
+      : 'There is no arbiter, so the dispute is a public record. You can answer, accept and pay, or refund after the refund time.',
+      [g.answer ? null : btn('Answer…', () => statementFlow('answer', g), { kind: 'primary' }), btn(`Accept and pay ${amount} TNK`, () => moneyFlow('accept', g), { kind: 'money' }),
+        g.award.arbiter ? null : btn('Refund…', () => moneyFlow('refund', g), { kind: 'ghost' })].filter(Boolean));
+    if (p === 'refused') return box('closed', 'The arbiter ruled for you', 'Take the payment back once the refund time arrives.', [btn('Refund…', () => moneyFlow('refund', g), { kind: 'ghost' })]);
   }
   if (g.you === 'worker') {
     if (p === 'awarded') return box(late(g.phase) ? 'warn' : 'act', late(g.phase) ? 'You’re past the deadline' : 'You’re hired! Time to do the work',
-      h('span', null, 'First check that the payment is locked for you, then do the work. ', late(g.phase) ? 'Deliver as soon as you can.' : ['It’s due ', fmt.time(g.deliverBy), '.']),
+      h('span', null, 'First check that the payment is locked for you, then do the work. ', late(g.phase) ? 'Deliver as soon as you can.' : ['It’s due ', fmt.time(g.dueBy ?? g.deliverBy), '.']),
       [btn('Check the payment', () => escrowCheck(g)), btn('Deliver work…', () => deliverFlow(g), { kind: 'primary' })]);
-    if (p === 'rejected') return box('warn', 'The client sent it back', `“${g.rejections?.at(-1)?.reason ?? ''}” Fix it and deliver again before the deadline.`,
-      [btn('Deliver again…', () => deliverFlow(g), { kind: 'primary' })]);
-    if (p === 'delivered') return box('wait', 'Waiting for the client to review', 'When they accept, the payment is released to you automatically.', [btn('Deliver a new version…', () => deliverFlow(g), { kind: 'ghost' })]);
+    if (p === 'rejected') return box('warn', 'The client sent it back', `“${g.rejections?.at(-1)?.reason ?? ''}” Fix it and deliver again before the deadline, or dispute it if the work already meets the brief.`,
+      [btn('Deliver again…', () => deliverFlow(g), { kind: 'primary' }), btn('Dispute…', () => statementFlow('dispute', g), { kind: 'ghost' })]);
+    if (p === 'delivered') {
+      const silent = Date.now() > (g.dueBy ?? g.deliverBy) + 24 * 3600_000;
+      return box('wait', silent ? 'The client hasn’t reviewed your work' : 'Waiting for the client to review', silent
+        ? 'It’s a day past the deadline. You can open a dispute.' : 'When they accept, the payment is released to you automatically.',
+        [btn('Deliver a new version…', () => deliverFlow(g), { kind: 'ghost' }), silent ? btn('Dispute…', () => statementFlow('dispute', g)) : null].filter(Boolean));
+    }
+    if (p === 'disputed') return box('wait', g.award.arbiter ? 'Waiting for the arbiter' : 'Your dispute is on record',
+      g.award.arbiter ? `${nameOf(g.award.arbiter)} will rule. If they rule for you, the payment is released to you automatically.`
+        : 'This gig has no arbiter, so nobody can rule. The client can still accept and pay.');
+    if (p === 'refused') return box('closed', 'The arbiter ruled for the client', g.ruling?.note ?? null);
+  }
+  if (g.you === 'arbiter') {
+    if (p === 'disputed') return box('act', 'Rule on this dispute', 'Read both sides below. A ruling for the worker releases the payment to them; a ruling for the client lets it go back to the client.',
+      [btn(`Rule for the worker (${amount} TNK)…`, () => ruleFlow(g, 'worker'), { kind: 'money' }), btn('Rule for the client…', () => ruleFlow(g, 'client'))]);
+    if (g.award && !['completed', 'refused'].includes(p)) return box('wait', 'You’re the arbiter', 'If the worker disputes a rejection, you’ll be asked to rule here.');
   }
   if (p === 'completed') {
     const reviewed = g.reviews?.some(r => r.author === you);
@@ -254,11 +279,17 @@ function offers(g, you) {
 const relWords = at => { const d = Math.round((Date.now() - at) / 60000); return d < 1 ? 'just now' : d < 60 ? `${d} min ago` : d < 1440 ? `${Math.round(d / 60)} h ago` : `${Math.round(d / 1440)} d ago`; };
 
 function deliveries(g) {
-  const items = [...(g.deliveries ?? []).map(d => ({ ...d, kind: 'delivery' })), ...(g.rejections ?? []).map(r => ({ ...r, kind: 'rejection' }))].sort((a, b) => b.at - a.at);
+  const items = [...(g.deliveries ?? []).map(d => ({ ...d, kind: 'delivery' })), ...(g.rejections ?? []).map(r => ({ ...r, kind: 'rejection' })),
+    ...(g.dispute ? [{ ...g.dispute, kind: 'dispute' }] : []), ...(g.answer ? [{ ...g.answer, kind: 'answer' }] : []),
+    ...(g.ruling ? [{ ...g.ruling, kind: 'ruling' }] : [])].sort((a, b) => b.at - a.at);
   if (!items.length) return null;
-  return panel('Deliveries', h('ol', { class: 'timeline' }, items.map(e => h('li', { class: e.kind },
-    h('div', { class: 'tl-head' }, h('strong', { text: e.kind === 'delivery' ? '📦 Work delivered' : '↩ Sent back' }), h('span', { class: 'muted small' }, fmt.time(e.at))),
-    h('p', { class: 'brief', text: e.kind === 'delivery' ? e.summary : e.reason }),
+  const head = { delivery: '📦 Work delivered', rejection: '↩ Sent back', dispute: '⚖ Worker disputed', answer: '💬 Client answered',
+    ruling: '⚖ Arbiter ruled' };
+  const text = e => ({ delivery: e.summary, rejection: e.reason, dispute: e.statement, answer: e.statement,
+    ruling: `${e.decision === 'worker' ? 'For the worker: the payment is released to them.' : 'For the client: the payment goes back to them.'}${e.note ? ' ' + e.note : ''}` })[e.kind];
+  return panel('Deliveries and disputes', h('ol', { class: 'timeline' }, items.map(e => h('li', { class: e.kind },
+    h('div', { class: 'tl-head' }, h('strong', { text: head[e.kind] }), e.late ? h('span', { class: 'flag warn', text: 'Late' }) : null, h('span', { class: 'muted small' }, fmt.time(e.at))),
+    h('p', { class: 'brief', text: text(e) }),
     e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer', class: 'ext', text: 'Open the delivered link ↗' }) : null,
     e.contentHash ? h('div', { class: 'mono small muted', text: 'File fingerprint (SHA-256): ' + e.contentHash }) : null))));
 }
@@ -311,21 +342,29 @@ async function moneyFlow(method, g) {
 async function awardFlow(g, b) {
   let q;
   try { q = await api('awardQuote', { gig: g.id, bid: b.id }); } catch (e) { return toast(e.message, 'bad'); }
-  const c = amountField(q.amountTnk);
+  const total = q.totalTnk ?? q.amountTnk;
+  const c = amountField(total);
+  const arbiter = h('input', { type: 'text', class: 'mono', placeholder: 'testtrac1… (optional)', autocomplete: 'off', spellcheck: false });
   const warnAt = getPref('awardWarnBelow', 0);
   const done = await modal(`Hire ${nameOf(q.worker)}`, h('div', { class: 'form' },
-    h('div', { class: 'money-summary' }, h('span', { text: 'You lock' }), price(q.amountTnk), h('span', null, 'for ', h('strong', { text: nameOf(q.worker) }), ' ', trustBadge(q.workerCredit))),
+    h('div', { class: 'money-summary' }, h('span', { text: 'You lock' }), price(total), h('span', null, 'for ', h('strong', { text: nameOf(q.worker) }), ' ', trustBadge(q.workerCredit))),
+    h('dl', { class: 'facts fee-breakdown' },
+      h('dt', { text: 'Their price' }), h('dd', { class: 'mono', text: `${q.amountTnk} TNK` }),
+      h('dt', { text: `Gig Board fee (${q.feePercent ?? '0.25%'})` }), h('dd', { class: 'mono', text: `${q.feeTnk ?? '0'} TNK` }),
+      q.networkFeeTnk ? [h('dt', { text: 'Trac network fee' }), h('dd', { class: 'mono', text: `${q.networkFeeTnk} TNK` })] : null),
     h('ul', { class: 'plain-steps' },
       h('li', null, 'The money leaves your balance now and waits in a safe lock.'),
-      h('li', null, 'They get it only when you accept their work.'),
-      h('li', null, 'If they never deliver, you can take it back once the refund time arrives (', fmt.time(q.refundableAfter), ').')),
+      h('li', null, 'They get their full price only when you accept their work. The fee is paid at the same moment.'),
+      h('li', null, 'If they never deliver, you get all of it back, fee included, once the refund time arrives (', fmt.time(q.refundableAfter), ').')),
     h('p', { class: 'muted small' }, 'Due ', fmt.time(q.deliverBy), '.'),
     warnAt && q.workerCredit?.score < warnAt ? h('p', { class: 'note bad', text: `Their trust score is ${q.workerCredit.score}, below the warning level you set (${warnAt}).` }) : null,
+    field('Arbiter (optional)', arbiter, 'Someone you both trust. If you send the work back and they dispute it, the arbiter can release the payment to them (never to anyone else). The payment then stays locked 2 days longer.'),
     c.el), [
     { label: 'Cancel', value: false },
-    { label: `Lock ${q.amountTnk} TNK and hire`, kind: 'money', run: async () => {
-      if (c.input.value.trim() !== String(q.amountTnk)) throw new Error(`Type exactly ${q.amountTnk} to confirm.`);
-      await run('award', { gig: g.id, bid: b.id, confirmTnk: c.input.value.trim() }, `Hired! ${q.amountTnk} TNK is locked for them.`);
+    { label: `Lock ${total} TNK and hire`, kind: 'money', run: async () => {
+      if (c.input.value.trim() !== String(total)) throw new Error(`Type exactly ${total} to confirm.`);
+      const arb = arbiter.value.trim();
+      await run('award', { gig: g.id, bid: b.id, confirmTnk: c.input.value.trim(), ...(arb && { arbiter: arb }) }, `Hired! ${total} TNK is locked for them.`);
       return true;
     } }], { wide: true });
   if (done) rerender();
@@ -400,6 +439,34 @@ async function rejectFlow(g) {
       await run('reject', { gig: g.id, reason: reason.value.trim() }, 'Sent back'); return true;
     } }])) rerender();
 }
+async function statementFlow(kind, g) {
+  const text = h('textarea', { maxLength: 4000, rows: 6, placeholder: kind === 'dispute' ? 'Why the work meets the brief: point to the brief and the delivery' : 'Your side of the dispute' });
+  const link = kind === 'dispute' ? h('input', { type: 'url', maxLength: 500, placeholder: 'https://… (optional evidence)' }) : null;
+  if (await modal(kind === 'dispute' ? 'Open a dispute' : 'Answer the dispute', h('div', { class: 'form' },
+    field(kind === 'dispute' ? 'Your case' : 'Your answer', text), link ? field('Evidence link', link) : null,
+    h('p', { class: 'muted small', text: 'Disputes are public and signed with your address.' })), [
+    { label: 'Cancel', value: false },
+    { label: kind === 'dispute' ? 'Open dispute' : 'Send answer', kind: 'primary', run: async () => {
+      if (!text.value.trim()) throw new Error('Write your side first.');
+      await run(kind, { gig: g.id, statement: text.value.trim(), ...(link?.value.trim() && { link: link.value.trim() }) }, kind === 'dispute' ? 'Dispute opened' : 'Answer sent');
+      return true;
+    } }])) rerender();
+}
+async function ruleFlow(g, decision) {
+  const note = h('textarea', { maxLength: 1000, rows: 3, placeholder: 'Why (optional, public)' });
+  const c = decision === 'worker' ? amountField(g.award.amount) : null;
+  if (await modal(decision === 'worker' ? 'Rule for the worker' : 'Rule for the client', h('div', { class: 'form' },
+    h('p', { class: 'note ' + (decision === 'worker' ? 'warn' : ''), text: decision === 'worker'
+      ? `This releases ${g.award.amount} TNK from the client’s locked payment to ${nameOf(g.award.worker)}. It can’t be undone.`
+      : 'Nothing moves now. The client can take the payment back once the refund time arrives.' }),
+    field('Your reasons', note), c?.el), [
+    { label: 'Cancel', value: false },
+    { label: decision === 'worker' ? `Release ${g.award.amount} TNK` : 'Rule for the client', kind: decision === 'worker' ? 'money' : 'primary', run: async () => {
+      if (c && c.input.value.trim() !== String(g.award.amount)) throw new Error(`Type exactly ${g.award.amount} to confirm.`);
+      await run('rule', { gig: g.id, decision, ...(note.value.trim() && { note: note.value.trim() }), ...(c && { confirmTnk: c.input.value.trim() }) }, 'Ruling published');
+      return true;
+    } }])) rerender();
+}
 async function reviewFlow(g) {
   let rating = 5;
   const stars = h('div', { class: 'star-pick', role: 'radiogroup', 'aria-label': 'Rating' });
@@ -417,7 +484,9 @@ async function escrowCheck(g) {
     modal('Is the payment locked for you?', h('div', { class: 'form' },
       h('div', { class: 'big-answer ' + (r.ok ? 'yes' : 'no') }, h('strong', { text: r.ok ? 'Yes, it’s locked for you' : 'Not safely, don’t start yet' }),
         h('span', { text: r.ok ? `The payment of ${g.award.amount} TNK is waiting and pays you when the client accepts.` : (r.problems?.length ? r.problems.join(' ') : `The payment is ${String(r.status).toLowerCase()}.`) })),
-      ...(r.warnings ?? []).map(w => h('p', { class: 'note warn', text: w }))));
+      ...(r.warnings ?? []).map(w => h('p', { class: 'note warn', text: w })),
+      r.arbiter ? h('p', { class: 'muted small' }, 'Arbiter: ', who(r.arbiter.address, { trust: r.arbiter.credit }), ' · ',
+        r.arbiter.sealConfirmed === true ? 'confirmed they can release your payment in a dispute' : r.arbiter.sealConfirmed === false ? 'says they could NOT release it' : 'has not confirmed yet') : null));
   } catch (e) { toast(e.message, 'bad'); }
 }
 export async function postFlow(startTags) {
@@ -459,6 +528,9 @@ function todos(o) {
     if (g.you === 'client' && late(g.phase) && p === 'awarded') items.push({ g, icon: '⏰', text: 'The work is late.', cta: 'Open' });
     if (g.you === 'worker' && p === 'awarded') items.push({ g, icon: '🎉', text: late(g.phase) ? 'You’re past the deadline. Deliver soon.' : 'You’re hired. Check the payment, then start.', cta: 'Start' });
     if (g.you === 'worker' && p === 'rejected') items.push({ g, icon: '↩', text: 'Sent back. Fix it and deliver again.', cta: 'Fix' });
+    if (g.you === 'client' && p === 'disputed') items.push({ g, icon: '⚖', text: 'The worker disputed it. Answer or pay.', cta: 'Open' });
+    if (g.you === 'arbiter' && p === 'disputed') items.push({ g, icon: '⚖', text: 'A dispute needs your ruling.', cta: 'Rule' });
+    if (g.you === 'client' && p === 'refused') items.push({ g, icon: '↩', text: 'Ruled for you. Refund once the time comes.', cta: 'Open' });
   }
   return items;
 }
@@ -472,12 +544,12 @@ async function todayPage(page) {
   const o = await overview(true);
   const m = o.me, r = m.reputation;
   const items = todos(o);
-  const active = o.mine.filter(g => ['awarded', 'delivered', 'rejected'].includes(base(g.phase)));
+  const active = o.mine.filter(g => ['awarded', 'delivered', 'rejected', 'disputed'].includes(base(g.phase)));
   put(page,
     h('section', { class: 'welcome' },
       h('div', null, h('h2', { text: `${greeting()}!` }), h('p', { text: items.length ? `You have ${items.length} thing${items.length === 1 ? '' : 's'} to do.` : 'You’re all caught up.' })),
       h('div', { class: 'welcome-stats' },
-        h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), practice() ? h('small', { text: 'practice money' }) : null),
+        h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), h('small', { text: practice() ? 'practice money' : 'testnet TNK, no cash value' })),
         h('div', { class: 'wstat' }, h('span', { text: 'Your trust score' }), h('strong', { text: String(m.credit?.score ?? '—') }), h('small', { text: TRUST[m.credit?.tier] ?? '' })),
         h('div', { class: 'wstat' }, h('span', { text: 'Earned' }), h('strong', { text: fmt.num(r.asWorker.earnedTnk) + ' TNK' }), h('small', { text: `${r.asWorker.completed} gig${r.asWorker.completed === 1 ? '' : 's'} done` })))));
   widgets(page, 'today', [
@@ -566,7 +638,7 @@ async function findPage(page) {
         { key: 'trust', label: 'Client trust', align: 'end', value: g => g.clientCredit?.score ?? 0, render: g => trustBadge(g.clientCredit) },
         { key: 'tags', label: 'Tags', value: g => g.tags.join(','), render: g => h('span', { class: 'gig-tags' }, g.tags.map(tag)) },
         { key: 'closes', label: 'Offers close', value: g => Date.parse(g.openUntil), render: g => fmt.time(g.openUntil) },
-        { key: 'due', label: 'Due', value: g => Date.parse(g.deliverBy), render: g => fmt.time(g.deliverBy), hidden: true },
+        { key: 'due', label: 'Due', value: g => Date.parse(g.deliverBy), render: g => fmt.time(g.dueBy ?? g.deliverBy), hidden: true },
       ],
     })));
     return;
@@ -687,11 +759,11 @@ boot({
   defaults: { radius: 16, accent: '#4f46e5', myTags: [], warnBelow: 0, awardWarnBelow: 0, postDefaults: { budget: '1', deliverByHours: 72, openHours: 48, tags: [] },
     bidDefaults: { etaHours: 24, actor: 'agent', note: '' }, inboxSeen: 0, mutedKinds: [], findView: 'cards', mineTab: 'hiring', offerSort: 'price' },
   routes: [
-    { id: 'today', label: 'Today', ico: '☀', key: 'h', render: todayPage, title: () => 'Today', actions: () => [btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }), customizeButton('today')] },
-    { id: 'find', label: 'Find work', ico: '⌕', key: 'f', render: findPage, actions: () => btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }) },
-    { id: 'mine', label: 'My gigs', ico: '▦', key: 'm', render: minePage, badge: () => (cache.o ? todos(cache.o).length || null : null), actions: () => btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }) },
-    { id: 'updates', label: 'Updates', ico: '✉', key: 'u', render: updatesPage, narrow: true, badge: () => unread() || null },
-    { id: 'profile', label: 'Profile', ico: '☺', key: 'p', render: profilePage, title: a => (a && isAddress(a) ? nameOf(a) : 'Profile') },
+    { id: 'today', label: 'Today', ico: 'sun', key: 'h', render: todayPage, title: () => 'Today', actions: () => [btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }), customizeButton('today')] },
+    { id: 'find', label: 'Find work', ico: 'search', key: 'f', render: findPage, actions: () => btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }) },
+    { id: 'mine', label: 'My gigs', ico: 'briefcase', key: 'm', render: minePage, badge: () => (cache.o ? todos(cache.o).length || null : null), actions: () => btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }) },
+    { id: 'updates', label: 'Updates', ico: 'inbox', key: 'u', render: updatesPage, narrow: true, badge: () => unread() || null },
+    { id: 'profile', label: 'Profile', ico: 'user', key: 'p', render: profilePage, title: a => (a && isAddress(a) ? nameOf(a) : 'Profile') },
     { id: 'gig', label: 'Gig', hidden: true, hideTitle: true, navAs: id => ((cache.o?.gigs ?? []).find(g => g.id === id)?.you ?? 'viewer') === 'viewer' ? 'find' : 'mine', render: gigPage, title: id => (cache.o?.gigs.find(g => g.id === id)?.title ?? 'Gig') },
   ],
   keys: [{ key: 'n', label: 'Post a gig', run: postFlow }],

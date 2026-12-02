@@ -41,10 +41,10 @@ export const TOOLS = [
     gig: gigId, price: amount, etaHours: { type: 'integer', minimum: 1 }, note: { type: 'string', maxLength: 1000 }, actor,
   }, ['gig', 'price', 'etaHours']],
   ['gig_withdraw', 'withdraw', 'Withdraw your own open gig before awarding it.', { gig: gigId }, ['gig']],
-  ['gig_award_quote', 'awardQuote', 'Before awarding: what would be locked, for whom, and when you could refund. Moves nothing.',
-    { gig: gigId, bid: gigId }, ['gig', 'bid'], read],
-  ['gig_award', 'award', 'MONEY. Lock the bid price in TNK escrow for the worker and award the gig. Show gig_award_quote to the user first and pass the approved amount as confirmTnk.',
-    { gig: gigId, bid: gigId, confirmTnk }, ['gig', 'bid', 'confirmTnk']],
+  ['gig_award_quote', 'awardQuote', 'Before awarding: what would be locked (the bid price plus the 0.25% Gig Board fee, as totalTnk), for whom, and when you could refund. With an arbiter, the escrow runs longer so a ruling can still pay. Moves nothing.',
+    { gig: gigId, bid: gigId, arbiter: { type: 'string', description: 'Optional arbiter Trac address.' } }, ['gig', 'bid'], read],
+  ['gig_award', 'award', 'MONEY. Lock the bid price plus the 0.25% Gig Board fee in TNK escrow and award the gig. The worker gets the full price and the fee is paid only when you accept; a refund returns both. Optionally name an arbiter the user chose, who can settle a dispute by releasing the payment to the worker (never to anyone else). Show gig_award_quote (with the same arbiter) to the user first and pass its totalTnk, as approved, as confirmTnk.',
+    { gig: gigId, bid: gigId, confirmTnk, arbiter: { type: 'string', description: 'Optional Trac address of an arbiter the user chose. Not you, not the worker.' } }, ['gig', 'bid', 'confirmTnk']],
   ['gig_escrow', 'escrow', 'Check on chain that the escrow for an awarded gig exists and pays the worker the awarded amount. Workers: do this before starting work.',
     { gig: gigId }, ['gig'], read],
   ['gig_deliver', 'deliver', 'Worker: deliver the work (a summary plus an optional link and content hash). You may redeliver after a rejection.', {
@@ -56,6 +56,14 @@ export const TOOLS = [
     { gig: gigId, confirmTnk }, ['gig', 'confirmTnk']],
   ['gig_refund', 'refund', 'MONEY. Client: return an unreleased escrow to yourself after its refund epoch. Pass the awarded amount as confirmTnk.',
     { gig: gigId, confirmTnk }, ['gig', 'confirmTnk']],
+  ['gig_dispute', 'dispute', 'Worker: dispute a rejected delivery, or a client who stayed silent a day past the deadline. Explain why the work meets the brief. If the award named an arbiter, they rule; otherwise the dispute is a public record.', {
+    gig: gigId, statement: { type: 'string', maxLength: 4000 }, link: { type: 'string', maxLength: 500 },
+    contentHash: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Optional SHA-256 of evidence.' },
+  }, ['gig', 'statement']],
+  ['gig_answer', 'answer', 'Client: answer a dispute on your gig with your side.', { gig: gigId, statement: { type: 'string', maxLength: 4000 } }, ['gig', 'statement']],
+  ['gig_rule', 'rule', 'Arbiter: rule on a dispute. decision "worker" is MONEY: it releases the escrow to the worker (pass the awarded amount as confirmTnk, after the user approves). decision "client" moves nothing and lets the escrow refund. Needs arbiter.enabled, set by the user.', {
+    gig: gigId, decision: { type: 'string', enum: ['worker', 'client'] }, note: { type: 'string', maxLength: 1000 }, confirmTnk,
+  }, ['gig', 'decision']],
   ['gig_review', 'review', 'Rate the other side of a completed gig, 1 to 5, with optional text. One review per side.',
     { gig: gigId, rating: { type: 'integer', minimum: 1, maximum: 5 }, text: { type: 'string', maxLength: 500 } }, ['gig', 'rating']],
   ['gig_panel', 'panel', 'Data for the AgentHub page panels (you, peers, open, mine, inbox). Agents can ignore this tool.',
@@ -78,6 +86,7 @@ export async function runMcp({ data, version }) {
     if (!tool) return { isError: true, content: [{ type: 'text', text: 'Unknown tool.' }] };
     const args = { ...(request.params.arguments ?? {}) };
     try {
+      checkArgs(tool[3], tool[4], args);
       await checkConsent(call, tool[1], args);
       delete args.confirmTnk;
       const result = await call(tool[1], args);
@@ -87,6 +96,27 @@ export async function runMcp({ data, version }) {
     }
   });
   await server.connect(new StdioServerTransport());
+}
+
+/** Check arguments against a tool's schema: no unknown fields, required present, types, patterns, enums and bounds. */
+export function checkArgs(properties, required, args) {
+  for (const key of Object.keys(args)) if (!Object.hasOwn(properties, key)) throw new Error(`Unknown argument "${key}".`);
+  for (const key of required) if (args[key] === undefined) throw new Error(`Missing argument "${key}".`);
+  for (const [key, value] of Object.entries(args)) {
+    const s = properties[key];
+    const ok = { string: typeof value === 'string', boolean: typeof value === 'boolean', integer: Number.isSafeInteger(value),
+      number: typeof value === 'number' && Number.isFinite(value), array: Array.isArray(value) }[s.type ?? 'string'];
+    if (!ok) throw new Error(`"${key}" must be ${s.type === 'integer' ? 'an integer' : `a ${s.type ?? 'string'}`}.`);
+    if (s.pattern && !new RegExp(s.pattern).test(value)) throw new Error(`"${key}" has the wrong format.`);
+    if (s.enum && !s.enum.includes(value)) throw new Error(`"${key}" must be one of ${s.enum.join(', ')}.`);
+    if (s.maxLength !== undefined && value.length > s.maxLength) throw new Error(`"${key}" is longer than ${s.maxLength}.`);
+    if (s.minimum !== undefined && value < s.minimum) throw new Error(`"${key}" must be at least ${s.minimum}.`);
+    if (s.maximum !== undefined && value > s.maximum) throw new Error(`"${key}" must be at most ${s.maximum}.`);
+    if (s.type === 'array') {
+      if (s.maxItems !== undefined && value.length > s.maxItems) throw new Error(`"${key}" has more than ${s.maxItems} items.`);
+      for (const item of value) if (s.items) checkArgs({ item: s.items }, [], { item });
+    }
+  }
 }
 
 const wrap = result => (result && typeof result === 'object' && !Array.isArray(result) ? result : { items: result });

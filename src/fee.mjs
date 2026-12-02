@@ -1,0 +1,48 @@
+// Gig Board platform fee: 0.25% of every paid gig, added on top of the price by the client.
+//
+// It rides on Trac's native HTLC escrow: the lock carries a fee amount and a fee recipient next to the worker's
+// amount. On claim the worker gets the full price and the fee goes to the recipient in the same transaction; on a
+// refund the client gets both back. So the fee is paid only when work is paid.
+//
+// Gig Board is open source and peer to peer, so nothing can force a modified client to add the fee. Honest nodes flag
+// an escrow without it: the worker's escrow check warns, and the payment counts as unverified for credit scores.
+// Shared by Gig Board and Agent Credit (keep the copies identical).
+
+export const FEE_BPS = 25n; // basis points: 25 / 10,000 = 0.25%
+const BPS = 10_000n;
+
+// Fee recipients per Trac address prefix (one for each network). Mainnet is refused by Gig Board for now.
+export const FEE_RECIPIENTS = Object.freeze({
+  testtrac: 'testtrac12807lj04yzqk8sj9p93nheu0me4w4j9g34nzvu9k846kjguunh4qxahenx',
+});
+
+export const feePercent = () => `${Number(FEE_BPS) / 100}%`;
+
+/** Fee recipient for the network an address belongs to, or null when there is none. */
+export function feeRecipientFor(address) {
+  const prefix = /^([a-z]{1,16})1/.exec(address ?? '')?.[1];
+  return (prefix && FEE_RECIPIENTS[prefix]) ?? null;
+}
+
+/** Fee in base units (18 decimals) for a price in base units: 0.25%, rounded down, at least 1 unit. */
+export function feeUnits(priceUnits) {
+  if (typeof priceUnits !== 'bigint' || priceUnits <= 0n) return 0n;
+  const fee = priceUnits * FEE_BPS / BPS;
+  return fee > 0n ? fee : 1n;
+}
+
+/**
+ * Problems with the platform fee of an on-chain escrow, for a price in base units. Empty when the fee is right.
+ * `onChain.additionalFeeAmount` is in base units (as the Trac RPC reports it); `client` is the locker's address.
+ */
+export function feeProblems(onChain, priceUnits, client) {
+  const recipient = feeRecipientFor(client);
+  if (!recipient) return [];
+  const raw = onChain?.additionalFeeAmount;
+  const paid = typeof raw === 'string' && /^\d{1,40}$/.test(raw) ? BigInt(raw) : 0n;
+  if (paid === 0n) return [`No ${feePercent()} Gig Board fee in this escrow.`];
+  const problems = [];
+  if (onChain.additionalFeeRecipientAddress !== recipient) problems.push('The escrow fee goes to an address that is not Gig Board\'s.');
+  if (paid < feeUnits(priceUnits)) problems.push(`The escrow fee is below Gig Board's ${feePercent()}.`);
+  return problems;
+}

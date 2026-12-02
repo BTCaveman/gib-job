@@ -83,9 +83,11 @@ export class HtlcRail {
    * Lock funds. `onPrepared(lockId)` runs after signing and before broadcasting, so the caller can
    * persist the lock ID first: a timeout or crash after broadcast can then never lose track of the escrow.
    */
-  async lock({ amount, claimAddress, hashLock, refundEpoch, metadata }, { onPrepared } = {}) {
+  async lock({ amount, claimAddress, hashLock, refundEpoch, metadata, fee = 0n, feeRecipient }, { onPrepared } = {}) {
+    if (fee > 0n && !feeRecipient) throw new Error('A fee needs a fee recipient.');
     const lock = {
-      amount: bigIntTo16ByteBuffer(units(amount)), feeAmount: bigIntTo16ByteBuffer(0n),
+      amount: bigIntTo16ByteBuffer(units(amount)), feeAmount: bigIntTo16ByteBuffer(fee),
+      ...(fee > 0n && { feeRecipient }),
       claimAddress, refundAddress: this.address,
       hashLock: Buffer.from(hashLock, 'hex'), refundEpoch: uint64ToBuffer(BigInt(refundEpoch)),
       metadata: metadata ? Buffer.from(metadata) : undefined,

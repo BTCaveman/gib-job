@@ -2,21 +2,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { createHmac, randomBytes } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GigNode } from '../src/node.mjs';
 import { MockRail } from '../src/rails/mock.mjs';
 import { DEFAULTS, newWallet, tempDir } from './helpers.mjs';
 
-// A stand-in for Agent Credit's local API. mode: 'ok' | 'down' | 'impostor'
+// A stand-in for Agent Credit's local API, signing its answers like the real one (service.json + proof header).
+// mode: 'ok' | 'down' | 'impostor' (answers like Agent Credit but cannot sign) | 'wrong-key'
 async function fakeAgentCredit(t, scoreOf) {
   const state = { mode: 'ok', hits: 0, viewers: new Set() };
+  const proofKey = randomBytes(32).toString('hex');
   const server = createServer((req, res) => {
     state.hits++;
     const url = new URL(req.url, 'http://x');
     state.viewers.add(url.searchParams.get('viewer'));
-    const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    const key = state.mode === 'wrong-key' ? randomBytes(32).toString('hex') : proofKey;
+    const json = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json',
+        ...(state.mode !== 'impostor' && { 'x-agent-credit-proof': createHmac('sha256', Buffer.from(key, 'hex')).update(req.url).digest('hex') }) });
+      res.end(JSON.stringify(body));
+    };
     if (state.mode === 'down') return json(500, { error: 'boom' });
-    if (state.mode === 'impostor') return json(200, { score: 1000, tier: 'excellent', capped: false, scores: {} });
+    if (state.mode === 'impostor') {
+      if (url.pathname === '/v1/scores') {
+        const scores = {};
+        for (const a of url.searchParams.get('addresses').split(',')) scores[a] = { score: 1000, tier: 'excellent', capped: false };
+        return json(200, { scores, source: 'agent-credit' });
+      }
+      return json(200, { address: url.pathname.split('/')[3], score: 1000, tier: 'excellent', capped: false, source: 'agent-credit' });
+    }
     if (url.pathname === '/v1/scores') {
       const scores = {};
       for (const a of url.searchParams.get('addresses').split(',')) scores[a] = { score: scoreOf(a), tier: 'excellent', capped: false };
@@ -27,7 +43,10 @@ async function fakeAgentCredit(t, scoreOf) {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
-  return { url: `http://127.0.0.1:${server.address().port}`, state };
+  const serviceData = tempDir(t);
+  mkdirSync(serviceData, { recursive: true });
+  writeFileSync(join(serviceData, 'service.json'), JSON.stringify({ pid: process.pid, port: server.address().port, proofKey }));
+  return { url: `http://127.0.0.1:${server.address().port}`, state, serviceData };
 }
 
 async function pair(t, credit) {
@@ -48,7 +67,7 @@ async function pair(t, credit) {
 
 test('with Agent Credit running, scores come from it (seen from you), and gates use them', async t => {
   const ac = await fakeAgentCredit(t, () => 910);
-  const { client, worker, sync } = await pair(t, { provider: 'auto', serviceUrl: ac.url, minWorkerScore: 800 });
+  const { client, worker, sync } = await pair(t, { provider: 'auto', serviceUrl: ac.url, serviceData: ac.serviceData, minWorkerScore: 800 });
   const c = await client.credit({ address: worker.address });
   assert.equal(c.source, 'agent-credit');
   assert.equal(c.score, 910);
@@ -67,8 +86,8 @@ test('with Agent Credit running, scores come from it (seen from you), and gates 
 
 test('when Agent Credit is down or answers wrongly, Gig Board falls back to its built-in score', async t => {
   const ac = await fakeAgentCredit(t, () => 910);
-  const { client, worker } = await pair(t, { provider: 'auto', serviceUrl: ac.url });
-  for (const mode of ['down', 'impostor']) {
+  const { client, worker } = await pair(t, { provider: 'auto', serviceUrl: ac.url, serviceData: ac.serviceData });
+  for (const mode of ['down', 'impostor', 'wrong-key']) {
     ac.state.mode = mode;
     const c = await client.credit({ address: worker.address });
     assert.equal(c.source, 'built-in');
@@ -85,7 +104,7 @@ test('when Agent Credit is down or answers wrongly, Gig Board falls back to its 
 
 test('stale scores from Agent Credit are not used for gates', async t => {
   const ac = await fakeAgentCredit(t, () => 910);
-  const { client, worker } = await pair(t, { provider: 'auto', serviceUrl: ac.url });
+  const { client, worker } = await pair(t, { provider: 'auto', serviceUrl: ac.url, serviceData: ac.serviceData });
   await client.refreshServiceScores({ addresses: [worker.address] });
   const gig = client.post({ title: 'x', brief: 'y', budget: '2' });
   await client.refreshServiceScores({ addresses: [client.address] });
@@ -98,7 +117,7 @@ test('stale scores from Agent Credit are not used for gates', async t => {
 
 test('provider "builtin" never contacts Agent Credit, and only a local serviceUrl is accepted', async t => {
   const ac = await fakeAgentCredit(t, () => 910);
-  const { client, worker } = await pair(t, { provider: 'builtin', serviceUrl: ac.url });
+  const { client, worker } = await pair(t, { provider: 'builtin', serviceUrl: ac.url, serviceData: ac.serviceData });
   assert.equal((await client.credit({ address: worker.address })).source, 'built-in');
   await client.refreshServiceScores({ addresses: [worker.address] });
   assert.equal(ac.state.hits, 0);

@@ -54,7 +54,7 @@ test('a new address starts at 265, unproven, with an explanation', async t => {
   const w = await world(t, ['me', 'stranger']);
   const c = (await w.nodes.me.credit({ address: w.nodes.stranger.address }));
   assert.equal(c.score, 265);
-  assert.equal(c.tier, 'unproven');
+  assert.equal(c.tier, 'new');
   assert.equal(c.capped, false);
   assert.match(c.reasons[0], /No finished gigs yet/);
 });
@@ -70,7 +70,7 @@ test('a ring of wallets paying each other cannot leave "unproven" in an outsider
     const c = (await w.nodes.viewer.credit({ address: s.address }));
     assert.equal(c.counts.verified, 6, 'payments are real and verified');
     assert.ok(c.score < 550, `ring member scored ${c.score}`);
-    assert.equal(c.tier, 'unproven');
+    assert.equal(c.tier, 'new');
     assert.equal(c.factors.network, 0);
   }
 });
@@ -102,7 +102,7 @@ test('real dealings with you lift a worker out of unproven, and trust reaching a
   await viewer.verifySettlements({ limit: 100 });
   const ca = (await viewer.credit({ address: a.address }));
   assert.ok(ca.score >= 550, `a scored ${ca.score}`);
-  assert.equal(ca.tier, 'established');
+  assert.equal(ca.tier, 'fair');
   const cs1 = (await viewer.credit({ address: s1.address }));
   const cs2 = (await viewer.credit({ address: s2.address }));
   assert.equal(cs1.capped, false, 's1 has a trusted counterparty (a)');
@@ -184,7 +184,7 @@ test('a missed deadline makes a worker risky; the client is not blamed', async t
   const later = Date.now() + 3 * DAY;
   const worker = (await w.nodes.client.credit({ address: w.nodes.worker.address, now: later }));
   assert.equal(worker.counts.missed, 1);
-  assert.equal(worker.tier, 'risky');
+  assert.equal(worker.tier, 'caution');
   assert.ok(worker.reasons.some(r => /Missed 1 delivery deadline/.test(r)));
   const client = (await w.nodes.worker.credit({ address: w.nodes.client.address, now: later }));
   assert.equal(client.counts.missed + client.counts.unpaid, 0);
@@ -202,7 +202,7 @@ test('a client who leaves delivered work unpaid is marked down; a disputed (reje
   const silent = (await worker.credit({ address: c1.address, now: later }));
   const rejecting = (await worker.credit({ address: c2.address, now: later }));
   assert.equal(silent.counts.unpaid, 1);
-  assert.equal(silent.tier, 'risky');
+  assert.equal(silent.tier, 'caution');
   assert.ok(rejecting.score > silent.score && rejecting.score < 265);
   assert.equal((await worker.credit({ address: worker.address, now: later })).counts.missed, 0, 'the worker delivered');
 });
@@ -218,7 +218,7 @@ test('minimum scores: clients can refuse low-credit workers, workers can skip lo
   await assert.rejects(w.nodes.client.awardQuote({ gig: gig.id, bid }), /below your credit.minWorkerScore of 300/);
   w.nodes.client.config.credit.minWorkerScore = 0;
   const quote = await w.nodes.client.awardQuote({ gig: gig.id, bid });
-  assert.deepEqual(quote.workerCredit, { score: 265, tier: 'unproven', capped: false, source: 'built-in' });
+  assert.deepEqual(quote.workerCredit, { score: 265, tier: 'new', capped: false, source: 'built-in' });
 });
 
 test('credit shows up where decisions are made: list, gig detail, bids, escrow warnings, me', async t => {
@@ -232,7 +232,7 @@ test('credit shows up where decisions are made: list, gig detail, bids, escrow w
   const rows = worker.list({ state: 'open' });
   assert.equal(rows[0].clientCredit.score, 265, 'the unpaid gig is not overdue yet');
   const detail = client.get({ gig: gig.id });
-  assert.equal(detail.bids[0].credit.tier, 'unproven');
+  assert.equal(detail.bids[0].credit.tier, 'new');
   assert.equal(detail.bidHistory, undefined);
   assert.equal(worker.list({ state: 'open', minClientCredit: 300 }).length, 0);
   assert.equal(worker.list({ state: 'open', minClientCredit: 200 }).length, 1);
@@ -246,7 +246,7 @@ test('credit shows up where decisions are made: list, gig detail, bids, escrow w
     worker.creditCache = null;
     const check = await worker.escrow({ gig: gig.id });
     assert.ok(check.warnings.some(x => /left delivered work unpaid on 1/.test(x)), JSON.stringify(check.warnings));
-    assert.equal(check.clientCredit.tier, 'risky');
+    assert.equal(check.clientCredit.tier, 'caution');
   } finally {
     Date.now = realNow;
   }

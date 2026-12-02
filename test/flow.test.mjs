@@ -39,12 +39,13 @@ test('full gig: post, bid, award with escrow, deliver, reject, redeliver, accept
   // Consent check: wrong confirmTnk is refused.
   const call = (method, params) => client[method](params);
   await assert.rejects(checkConsent(call, 'award', { gig: gig.id, bid, confirmTnk: '5' }), /does not match/);
-  await checkConsent(call, 'award', { gig: gig.id, bid, confirmTnk: '4.0' });
+  await assert.rejects(checkConsent(call, 'award', { gig: gig.id, bid, confirmTnk: '4' }), /does not match the 4.01 TNK/, 'the user approves price plus fee');
+  await checkConsent(call, 'award', { gig: gig.id, bid, confirmTnk: '4.010' });
 
   const before = await client.rail.balance();
   const award = await client.award({ gig: gig.id, bid });
   assert.equal(award.phase, 'awarded');
-  assert.equal(await client.rail.balance(), String(Number(before) - 4));
+  assert.equal(await client.rail.balance(), String(Number(before) - 4.01));
   await until(() => worker.board.gigs.get(gig.id)?.state === 'awarded', { label: 'award to reach worker' });
 
   const escrow = await worker.escrow({ gig: gig.id });
@@ -107,7 +108,9 @@ test('rules: no self-bid, only client awards, award needs funds, limit enforced,
   client.config = { ...client.config, reviewWindowHours: 0 };
   client.board.gigs.get(gig.id).deliverBy = Date.now();
   const quote = await client.awardQuote({ gig: gig.id, bid });
-  assert.match(quote.explain, /Locks 2 TNK/);
+  assert.match(quote.explain, /Locks 2.005 TNK in escrow: 2 TNK for .* plus the 0.25% Gig Board fee \(0.005 TNK\)/);
+  assert.equal(quote.feeTnk, '0.005');
+  assert.equal(quote.totalTnk, '2.005');
   await client.award({ gig: gig.id, bid });
   await assert.rejects(client.refund({ gig: gig.id }), /not reached/);
   await assert.rejects(worker.refund({ gig: gig.id }), /Only the client/);

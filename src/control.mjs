@@ -9,8 +9,8 @@ const controlFile = data => join(data, 'control.json');
 
 export const METHODS = {
   read: ['me', 'list', 'get', 'inbox', 'reputation', 'credit', 'awardQuote', 'escrow', 'panel', 'odds'],
-  write: ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'review', 'link', 'unlink'],
-  money: ['award', 'accept', 'refund'],
+  write: ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'review', 'link', 'unlink', 'dispute', 'answer'],
+  money: ['award', 'accept', 'refund', 'rule'],
 };
 const ALLOWED = new Set(Object.values(METHODS).flat());
 

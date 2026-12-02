@@ -42,6 +42,7 @@
 [data-app="gig"] .side { background: var(--panel); padding: 18px 12px; gap: 6px; }
 [data-app="gig"] .brand { padding: 4px 8px 18px; font-weight: 800; font-size: 1.08rem; }
 [data-app="gig"] .brand img { width: 30px; height: 30px; border-radius: 9px; }
+[data-app="gig"] .brand-tag { padding-left: 40px; }
 [data-app="gig"] .side .nav { height: 42px; border-radius: 12px; font-weight: 600; gap: 12px; }
 [data-app="gig"] .side .nav .ico { font-size: 1.05rem; }
 [data-app="gig"] .side .nav.on { background: var(--accent); color: var(--accent-ink); }
@@ -84,9 +85,9 @@
   background: var(--bg-2); color: var(--ink-2); }
 .trust b { display: inline-grid; place-items: center; min-width: 30px; height: 20px; padding: 0 5px; border-radius: 999px; background: var(--panel); font-size: .74rem; }
 .trust.t-excellent, .trust.t-good { background: var(--ok-soft); color: var(--ok); }
-.trust.t-established { background: var(--info-soft); color: var(--info); }
-.trust.t-risky { background: var(--bad-soft); color: var(--bad); }
-.trust.t-unproven { background: var(--warn-soft); color: var(--warn); }
+.trust.t-fair, .trust.t-established { background: var(--info-soft); color: var(--info); }
+.trust.t-caution, .trust.t-risky { background: var(--bad-soft); color: var(--bad); }
+.trust.t-new, .trust.t-unproven { background: var(--warn-soft); color: var(--warn); }
 
 /* Status, price, tags */
 .status { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: .8rem; font-weight: 800; white-space: nowrap; }

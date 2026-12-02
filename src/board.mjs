@@ -12,9 +12,14 @@ export const tnk = value => {
 export const hashOf = preimageHex => createHash('sha256').update(Buffer.from(preimageHex, 'hex')).digest('hex');
 
 // Replay order: time, then lifecycle stage (so same-millisecond messages replay causally), then id.
-const STAGE = { gig: 0, interest: 1, bid: 2, withdraw: 3, award: 4, deliver: 5, reject: 6, accept: 7, review: 8, link: 9 };
+const STAGE = { gig: 0, interest: 1, bid: 2, withdraw: 3, award: 4, seal: 5, deliver: 6, reject: 7, dispute: 8, answer: 9,
+  ruling: 10, accept: 11, review: 12, link: 13 };
 export const MAX_LINKS = 5; // linked wallets per board address
-const REVIEW_GRACE_MS = 24 * 3_600_000; // time after the deadline before unpaid or missing work counts
+const HOUR = 3_600_000;
+export const REVIEW_GRACE_MS = 24 * HOUR; // time after the deadline before unpaid or missing work counts
+export const LATE_TOLERANCE_MS = HOUR;    // a delivery this soon after the deadline still counts as on time
+export const LATE_SEEN_MS = 2 * HOUR;     // a delivery first seen this long after its date, by a node online the whole time, was backdated
+const OPEN_WORK = ['awarded', 'delivered', 'rejected', 'disputed'];
 const order = (a, b) => (a.at - b.at) || (STAGE[a.type] - STAGE[b.type]) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 export class Board {
@@ -24,14 +29,19 @@ export class Board {
     this.gigs = new Map();     // gigId -> derived gig
     this.linkMessages = [];
     this.links = new Map();    // linked address -> board address that proved control of it
+    this.seenAt = new Map();   // id -> when this node first received the message (when known)
+    // (from, to) => true when this node was online with peers for that whole span. Set by the app; without it,
+    // message dates are taken as given.
+    this.witness = null;
   }
 
   has(id) { return this.messages.has(id); }
 
-  /** Add a verified message. Returns true if it was new. */
-  add(message) {
+  /** Add a verified message. Returns true if it was new. `seenAt`: when this node first received it. */
+  add(message, { seenAt } = {}) {
     if (this.messages.has(message.id)) return false;
     this.messages.set(message.id, message);
+    if (Number.isFinite(seenAt)) this.seenAt.set(message.id, seenAt);
     if (message.type === 'link') {
       this.linkMessages.push(message);
       this.#deriveLinks();
@@ -51,9 +61,16 @@ export class Board {
     const g = {
       id: gigId, client: root.author, postedAt: root.at, ...root.body, tags: root.body.tags ?? [],
       state: 'open', bids: [], bidHistory: new Map(), interested: [], award: null, deliveries: [], rejections: [], accept: null, reviews: [], ignored: 0,
+      dueBy: root.body.deliverBy, seal: null, dispute: null, answer: null, ruling: null,
     };
+    // Timestamps are chosen by authors, so a client could backdate a withdraw to before their own award and erase it
+    // (keeping delivered work off their record). A client who signed an award cannot withdraw. Awards that lock
+    // different escrows are conflicting promises: the first one replayed stands and the gig is marked.
+    const clientAwards = all.filter(m => m.type === 'award' && m.author === g.client);
+    g.awardSigned = clientAwards.length > 0;
+    g.conflictingAwards = new Set(clientAwards.map(m => m.body.lockId)).size > 1;
     for (const m of all.filter(m => m !== root).sort(order)) {
-      if (!apply(g, m)) g.ignored++;
+      if (!apply(g, m, this.seenAt.get(m.id))) g.ignored++;
     }
     this.gigs.set(gigId, g);
   }
@@ -84,8 +101,30 @@ export class Board {
   view(gig, now = Date.now()) {
     let phase = gig.state;
     if (phase === 'open' && now > gig.expiresAt) phase = 'expired';
-    if ((phase === 'awarded' || phase === 'delivered' || phase === 'rejected') && now > gig.deliverBy) phase += '-overdue';
-    return { ...gig, phase };
+    if ((phase === 'awarded' || phase === 'delivered' || phase === 'rejected') && now > gig.dueBy) phase += '-overdue';
+    return { ...gig, phase, deliveries: gig.deliveries.map(d => ({ ...d, late: this.deliveredAt(d) > gig.dueBy + LATE_TOLERANCE_MS })) };
+  }
+
+  /**
+   * When a delivery really arrived, as far as this node can tell: its signed date, unless this node was online with
+   * peers from that date until it first saw it, more than LATE_SEEN_MS later. Then it was backdated, and the
+   * first-seen time counts.
+   */
+  deliveredAt(d) {
+    if (this.witness && Number.isFinite(d.seenAt) && d.seenAt - d.at > LATE_SEEN_MS && this.witness(d.at, d.seenAt)) return d.seenAt;
+    return d.at;
+  }
+
+  /** Whether the worker delivered by the agreed deadline (with a little tolerance). */
+  onTime(g) {
+    return g.deliveries.some(d => this.deliveredAt(d) <= g.dueBy + LATE_TOLERANCE_MS);
+  }
+
+  /** Open, unexpired gigs posted by an address (for the spam cap). */
+  liveGigs(address, now = Date.now()) {
+    let n = 0;
+    for (const g of this.gigs.values()) if (g.client === address && g.state === 'open' && now <= g.expiresAt) n++;
+    return n;
   }
 
   list({ state, tag, client, worker, involving, now = Date.now(), limit = 50 } = {}) {
@@ -95,7 +134,7 @@ export class Board {
     if (client) rows = rows.filter(g => g.client === client);
     if (worker) rows = rows.filter(g => g.award?.worker === worker);
     if (involving) {
-      rows = rows.filter(g => g.client === involving || g.award?.worker === involving ||
+      rows = rows.filter(g => g.client === involving || g.award?.worker === involving || g.award?.arbiter === involving ||
         g.bids.some(b => b.worker === involving));
     }
     return rows.sort((a, b) => b.postedAt - a.postedAt).slice(0, limit);
@@ -113,14 +152,14 @@ export class Board {
         r.asClient.posted++;
         if (g.state === 'completed') { r.asClient.completed++; r.asClient.paid += units(g.award.amount); }
         if (g.state === 'withdrawn') r.asClient.withdrawn++;
-        if ((g.state === 'delivered' || g.state === 'rejected') && now > g.deliverBy + REVIEW_GRACE_MS && g.deliveries.length) {
+        if (['delivered', 'rejected', 'disputed'].includes(g.state) && now > g.dueBy + REVIEW_GRACE_MS && this.onTime(g)) {
           r.asClient.deliveredUnpaid++;
         }
         for (const rev of g.reviews) if (rev.author === g.award?.worker) r.asClient.ratings.push(rev.rating);
       }
       if (g.award?.worker === address) {
         if (g.state === 'completed') { r.asWorker.completed++; r.asWorker.earned += units(g.award.amount); }
-        else r.asWorker.inProgress++;
+        else if (OPEN_WORK.includes(g.state)) r.asWorker.inProgress++;
         for (const rev of g.reviews) if (rev.author === g.client) r.asWorker.ratings.push(rev.rating);
       }
     }
@@ -165,7 +204,7 @@ export class Board {
         w.wins++;
         if (g.state === 'completed') w.completed++;
         // Missed = nothing delivered by the deadline. Delivered work the client refused is not the worker's miss.
-        else if (now > g.deliverBy + REVIEW_GRACE_MS && !g.deliveries.length) w.missed++;
+        else if (now > g.dueBy + REVIEW_GRACE_MS && !this.onTime(g) && g.state !== 'refused') w.missed++;
         for (const r of g.reviews) if (r.author === g.client) w.ratings.push(r.rating);
       }
       if (g.client === address) {
@@ -204,20 +243,30 @@ export class Board {
    * Finished results of awarded gigs, for credit scores:
    *   completed: the client accepted (with both sides' ratings, if any)
    *   missed:    the deadline plus grace passed and the worker delivered nothing
-   *   unpaid:    the deadline plus grace passed with delivered work that the client never accepted
+   *   missed:    the deadline plus grace passed and nothing was delivered on time (late work counts as missed)
+   *   unpaid:    the deadline plus grace passed with work delivered on time that the client never accepted
+   *   conflicting: the client signed awards that lock different escrows for the same gig (counts against the client)
+   *   dispute:   an arbiter ruled; `against` is the side that lost ('client' or 'worker')
    */
   outcomes(now = Date.now()) {
     const out = [];
     for (const g of this.gigs.values()) {
       if (!g.award) continue;
       const base = { gig: g.id, client: g.client, worker: g.award.worker, amount: g.award.amount, lockId: g.award.lockId };
+      if (g.conflictingAwards) out.push({ ...base, kind: 'conflicting', at: g.award.at });
+      if (g.ruling) out.push({ ...base, kind: 'dispute', against: g.ruling.decision === 'worker' ? 'client' : 'worker', arbiter: g.award.arbiter, at: g.ruling.at });
       if (g.state === 'completed') {
         const ratingBy = author => g.reviews.find(r => r.author === author)?.rating ?? null;
-        out.push({ ...base, kind: 'completed', at: g.accept.at, workerRating: ratingBy(g.client), clientRating: ratingBy(g.award.worker) });
-      } else if (now > g.deliverBy + REVIEW_GRACE_MS) {
-        out.push(g.deliveries.length
-          ? { ...base, kind: 'unpaid', at: g.deliverBy, rejected: g.state === 'rejected' }
-          : { ...base, kind: 'missed', at: g.deliverBy });
+        // seenAt: when this node first saw the completion (unknown for its own and older records). Dates are chosen by
+        // authors, so a history can be backdated; age (tenure) counts from the later of the two.
+        out.push({ ...base, kind: 'completed', at: g.accept.at, ...(Number.isFinite(g.accept.seenAt) && { seenAt: g.accept.seenAt }),
+          workerRating: ratingBy(g.client), clientRating: ratingBy(g.award.worker) });
+      } else if (g.state === 'refused') {
+        // The arbiter ruled for the client: the dispute outcome above is the whole record.
+      } else if (now > g.dueBy + REVIEW_GRACE_MS) {
+        out.push(this.onTime(g)
+          ? { ...base, kind: 'unpaid', at: g.dueBy, rejected: g.rejections.length > 0 }
+          : { ...base, kind: 'missed', at: g.dueBy });
       }
     }
     return out;
@@ -236,8 +285,58 @@ export class Board {
   }
 }
 
+// ---------- limits for messages from the network (shared by Gig Board and Agent Credit) ----------
+export const LIMITS = Object.freeze({
+  maxFutureMs: 10 * 60_000,         // messages dated further ahead are refused
+  maxMessagesPerGig: 1000,
+  maxLiveGigsPerAuthor: 50,         // open, unexpired gigs one address may have
+  maxLinkMessagesPerAuthor: 20,
+  maxOrphans: 2000,                 // messages waiting for a gig this node has not seen
+  orphanMs: 24 * HOUR,              // orphans older than this are dropped on start
+  keepUnawardedMs: 30 * 24 * HOUR,  // gigs that ended without an award are dropped this long after they closed
+});
+
+/** Throw if a message from the network should not be stored. Call before Board.add. */
+export function admit(board, message, now = Date.now()) {
+  if (message.at > now + LIMITS.maxFutureMs) throw new Error('Message is dated in the future.');
+  if (message.type === 'link') {
+    if (board.linkMessages.filter(m => m.author === message.author).length >= LIMITS.maxLinkMessagesPerAuthor) throw new Error('Too many link messages from this address.');
+    return;
+  }
+  const gigId = message.type === 'gig' ? message.id : message.body.gig;
+  if ((board.byGig.get(gigId)?.size ?? 0) >= LIMITS.maxMessagesPerGig) throw new Error('Too many messages for this gig.');
+  if (message.type === 'gig') {
+    if (message.body.expiresAt < now - LIMITS.keepUnawardedMs) throw new Error('This gig closed long ago.');
+    if (board.liveGigs(message.author, now) >= LIMITS.maxLiveGigsPerAuthor) throw new Error('Too many open gigs from this address.');
+  } else if (!board.gigs.has(gigId) && !board.byGig.has(gigId)) {
+    let orphans = 0;
+    for (const id of board.byGig.keys()) if (!board.gigs.has(id)) orphans++;
+    if (orphans >= LIMITS.maxOrphans) throw new Error('Too many messages for unknown gigs.');
+  }
+}
+
+/**
+ * Messages worth keeping on disk: drops gigs that closed without an award more than keepUnawardedMs ago (withdrawn or
+ * expired), and messages that waited more than orphanMs for a gig that never came. Awarded gigs are kept: they are
+ * the record credit scores are built on.
+ */
+export function keepMessages(messages, now = Date.now()) {
+  const board = new Board();
+  for (const m of messages) board.add(m);
+  const drop = new Set();
+  for (const [gigId, ids] of board.byGig) {
+    const g = board.gigs.get(gigId);
+    if (!g) {
+      for (const id of ids) if (board.messages.get(id).at < now - LIMITS.orphanMs) drop.add(id);
+    } else if (!g.award && (g.state === 'withdrawn' || now > g.expiresAt) && g.expiresAt < now - LIMITS.keepUnawardedMs) {
+      for (const id of ids) drop.add(id);
+    }
+  }
+  return drop.size ? messages.filter(m => !drop.has(m.id)) : messages;
+}
+
 // Returns true if the message changed the gig, false if it was not allowed in this state.
-function apply(g, m) {
+function apply(g, m, seenAt) {
   const b = m.body;
   const isClient = m.author === g.client;
   switch (m.type) {
@@ -257,7 +356,7 @@ function apply(g, m) {
       return true;
     }
     case 'withdraw':
-      if (!isClient || g.state !== 'open') return false;
+      if (!isClient || g.state !== 'open' || g.awardSigned) return false;
       g.state = 'withdrawn';
       return true;
     case 'award': {
@@ -266,13 +365,43 @@ function apply(g, m) {
       const bid = g.bidHistory.get(b.bid);
       if (!bid || bid.worker !== b.worker || units(b.amount) < units(bid.price)) return false;
       g.award = { ...b, at: m.at, etaHours: bid.etaHours };
+      // The deadline the client agreed to when hiring: the gig's own, or later if the hired bid needed longer.
+      g.dueBy = Math.max(g.deliverBy, m.at + bid.etaHours * HOUR);
       g.state = 'awarded';
       return true;
     }
+    case 'seal':
+      // The arbiter's node says whether the sealed release secret opens and matches the escrow. First word counts.
+      if (!g.award?.arbiter || m.author !== g.award.arbiter || b.lockId !== g.award.lockId || g.seal) return false;
+      g.seal = { ok: b.ok, at: m.at };
+      return true;
     case 'deliver':
       if (!g.award || m.author !== g.award.worker || !['awarded', 'rejected', 'delivered'].includes(g.state)) return false;
-      g.deliveries.push({ id: m.id, summary: b.summary, link: b.link, contentHash: b.contentHash, at: m.at });
+      g.deliveries.push({ id: m.id, summary: b.summary, link: b.link, contentHash: b.contentHash, at: m.at,
+        ...(Number.isFinite(seenAt) && { seenAt }) });
       g.state = 'delivered';
+      return true;
+    case 'dispute':
+      // After a rejection, or when the client stayed silent a day past the deadline.
+      if (!g.award || m.author !== g.award.worker) return false;
+      if (!(g.state === 'rejected' || (g.state === 'delivered' && m.at > g.dueBy + REVIEW_GRACE_MS))) return false;
+      g.dispute = { statement: b.statement, link: b.link, contentHash: b.contentHash, at: m.at };
+      g.state = 'disputed';
+      return true;
+    case 'answer':
+      if (!isClient || g.state !== 'disputed') return false;
+      g.answer = { statement: b.statement, at: m.at };
+      return true;
+    case 'ruling':
+      if (!g.award?.arbiter || m.author !== g.award.arbiter || g.state !== 'disputed') return false;
+      if (b.decision === 'worker') {
+        if (hashOf(b.preimage) !== g.award.hashLock) return false;
+        g.accept = { preimage: b.preimage, at: m.at, byRuling: true, ...(Number.isFinite(seenAt) && { seenAt }) };
+        g.state = 'completed';
+      } else {
+        g.state = 'refused';
+      }
+      g.ruling = { decision: b.decision, note: b.note, at: m.at };
       return true;
     case 'reject':
       if (!isClient || g.state !== 'delivered') return false;
@@ -280,9 +409,9 @@ function apply(g, m) {
       g.state = 'rejected';
       return true;
     case 'accept':
-      if (!isClient || !['awarded', 'delivered', 'rejected'].includes(g.state)) return false;
+      if (!isClient || !OPEN_WORK.includes(g.state)) return false;
       if (hashOf(b.preimage) !== g.award.hashLock) return false;
-      g.accept = { preimage: b.preimage, claimTx: b.claimTx, at: m.at };
+      g.accept = { preimage: b.preimage, claimTx: b.claimTx, at: m.at, ...(Number.isFinite(seenAt) && { seenAt }) };
       g.state = 'completed';
       return true;
     case 'review': {

@@ -1,0 +1,181 @@
+// The 0.25% platform fee, and the v0.7 audit fixes to board replay (backdated withdraws, conflicting awards,
+// the agreed deadline).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { GigNode } from '../src/node.mjs';
+import { MockRail } from '../src/rails/mock.mjs';
+import { Board, units } from '../src/board.mjs';
+import { signMessage } from '../src/protocol.mjs';
+import { FEE_RECIPIENTS, feeUnits, feeRecipientFor, feeProblems } from '../src/fee.mjs';
+import { CreditModel } from '../src/credit.mjs';
+import { DEFAULTS, newWallet, tempDir } from './helpers.mjs';
+
+const FEE_ADDRESS = FEE_RECIPIENTS.testtrac;
+const HOUR = 3_600_000;
+
+async function setup(t, { price = '2', etaHours = 1 } = {}) {
+  const dir = tempDir(t);
+  const ledgerFile = join(dir, 'ledger.json');
+  const wallets = { client: await newWallet(), worker: await newWallet() };
+  const make = name => new GigNode({
+    data: join(dir, name), wallet: wallets[name], gossip: false, config: { ...DEFAULTS },
+    rail: new MockRail({ ledgerFile, address: wallets[name].address }),
+  });
+  const client = make('client');
+  const worker = make('worker');
+  const sync = () => {
+    for (const [a, b] of [[client, worker], [worker, client]]) for (const m of a.board.messages.values()) if (!b.board.has(m.id)) b.ingest(m);
+  };
+  const gig = client.post({ title: 'Fee job', brief: 'x', budget: '3', deliverByHours: 2 });
+  sync();
+  const { bid } = worker.bid({ gig: gig.id, price, etaHours });
+  sync();
+  const ledger = () => JSON.parse(readFileSync(ledgerFile, 'utf8'));
+  return { client, worker, gig: gig.id, bid, sync, ledger, wallets };
+}
+
+test('fee math: 0.25% rounded down, never zero, recipient by network', () => {
+  assert.equal(feeUnits(units('1')), units('0.0025'));
+  assert.equal(feeUnits(units('4')), units('0.01'));
+  assert.equal(feeUnits(1n), 1n, 'a tiny price still pays one base unit');
+  assert.equal(feeUnits(0n), 0n);
+  assert.equal(feeRecipientFor('testtrac1qqqq'), FEE_ADDRESS);
+  assert.equal(feeRecipientFor('trac1qqqq'), null, 'no mainnet recipient yet');
+});
+
+test('award locks price plus fee; on accept the worker gets the full price and the fee goes to Gig Board', async t => {
+  const s = await setup(t);
+  const quote = await s.client.awardQuote({ gig: s.gig, bid: s.bid });
+  assert.deepEqual([quote.amountTnk, quote.feeTnk, quote.totalTnk, quote.feeRecipient], ['2', '0.005', '2.005', FEE_ADDRESS]);
+  const clientBefore = Number(await s.client.rail.balance());
+  const workerBefore = Number(await s.worker.rail.balance());
+  const feeBefore = Number(await s.client.rail.balance(FEE_ADDRESS));
+  await s.client.award({ gig: s.gig, bid: s.bid });
+  s.sync();
+  assert.equal(Number(await s.client.rail.balance()), clientBefore - 2.005);
+  const escrow = Object.values(s.ledger().escrows)[0];
+  assert.equal(escrow.additionalFeeRecipientAddress, FEE_ADDRESS);
+  assert.equal(escrow.additionalFeeAmount, units('0.005').toString());
+  const check = await s.worker.escrow({ gig: s.gig });
+  assert.equal(check.ok, true);
+  assert.deepEqual(check.warnings.filter(w => /fee/i.test(w)), [], 'a correct fee raises no warning');
+  s.worker.deliver({ gig: s.gig, summary: 'done' });
+  s.sync();
+  await s.client.accept({ gig: s.gig });
+  assert.equal(Number(await s.worker.rail.balance()), workerBefore + 2, 'the worker gets the whole bid');
+  assert.equal(Number(await s.client.rail.balance(FEE_ADDRESS)), feeBefore + 0.005);
+  await s.client.verifySettlements();
+  assert.equal(s.client.settlements[s.gig].status, 'verified');
+});
+
+test('a refund returns the price and the fee', async t => {
+  const s = await setup(t);
+  const before = Number(await s.client.rail.balance());
+  await s.client.award({ gig: s.gig, bid: s.bid });
+  const ledger = s.ledger();
+  const escrow = Object.values(ledger.escrows)[0];
+  // Move the escrow's refund epoch into the past, as if the refund time had come.
+  escrow.refundEpoch = '1';
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(s.client.rail.ledgerFile, JSON.stringify(ledger));
+  const result = await s.client.refund({ gig: s.gig });
+  assert.equal(result.refundedTnk, '2.005');
+  assert.equal(Number(await s.client.rail.balance()), before);
+});
+
+test('an escrow without the fee is flagged: warning for the worker, "no-fee" (unverified) after payment', async t => {
+  const s = await setup(t);
+  const escrow = { additionalFeeAmount: '0', additionalFeeRecipientAddress: null };
+  assert.match(feeProblems(escrow, units('2'), s.wallets.client.address)[0], /No 0.25% Gig Board fee/);
+  assert.match(feeProblems({ additionalFeeAmount: units('0.005').toString(), additionalFeeRecipientAddress: s.wallets.worker.address },
+    units('2'), s.wallets.client.address)[0], /not Gig Board's/);
+  assert.match(feeProblems({ additionalFeeAmount: '1', additionalFeeRecipientAddress: FEE_ADDRESS }, units('2'), s.wallets.client.address)[0], /below/);
+
+  // A modified client that locks without the fee.
+  const rail = s.client.rail;
+  const lock = rail.lock.bind(rail);
+  rail.lock = (terms, options) => lock({ ...terms, fee: 0n, feeRecipient: undefined }, options);
+  await s.client.award({ gig: s.gig, bid: s.bid });
+  s.sync();
+  const check = await s.worker.escrow({ gig: s.gig });
+  assert.equal(check.ok, true, 'payment still works');
+  assert.ok(check.warnings.some(w => /No 0.25% Gig Board fee/.test(w)));
+  s.worker.deliver({ gig: s.gig, summary: 'done' });
+  s.sync();
+  await s.client.accept({ gig: s.gig });
+  s.sync();
+  await s.worker.verifySettlements();
+  assert.equal(s.worker.settlements[s.gig].status, 'no-fee');
+});
+
+test('a client who signed an award cannot erase it with a backdated withdraw', async t => {
+  const s = await setup(t);
+  await s.client.award({ gig: s.gig, bid: s.bid });
+  s.sync();
+  const g = s.worker.board.gigs.get(s.gig);
+  const backdated = signMessage(s.wallets.client, 'withdraw', { gig: s.gig }, g.postedAt + 1);
+  s.worker.ingest(backdated, { remote: true });
+  assert.equal(s.worker.board.gigs.get(s.gig).state, 'awarded');
+  assert.equal(s.worker.board.gigs.get(s.gig).award.worker, s.wallets.worker.address);
+});
+
+test('two awards locking different escrows are marked and count against the client', async t => {
+  const s = await setup(t);
+  await s.client.award({ gig: s.gig, bid: s.bid });
+  s.sync();
+  const a = s.client.board.gigs.get(s.gig).award;
+  const other = signMessage(s.wallets.client, 'award', { ...stripAward(a), lockId: 'ab'.repeat(32) }, a.at - 1);
+  s.worker.ingest(other, { remote: true });
+  const g = s.worker.board.gigs.get(s.gig);
+  assert.equal(g.conflictingAwards, true);
+  const later = g.dueBy + 48 * HOUR;
+  const score = new CreditModel(s.worker.board, { now: later }).score(s.wallets.client.address);
+  assert.equal(score.counts.conflicting, 1);
+  assert.ok(score.reasons.some(r => /conflicting payments/.test(r)));
+});
+
+test('the deadline is the one agreed at hiring: a bid that needs longer moves it', async t => {
+  const s = await setup(t, { etaHours: 10 }); // the gig is due in 2 hours, the bid needs 10
+  await s.client.award({ gig: s.gig, bid: s.bid });
+  s.sync();
+  const g = s.worker.board.gigs.get(s.gig);
+  assert.ok(g.dueBy >= g.award.at + 10 * HOUR);
+  assert.ok(g.dueBy > g.deliverBy);
+  // Three hours in: past the gig's own deadline, not the agreed one. Not overdue, and not a miss later than that either.
+  assert.equal(s.worker.board.view(g, g.deliverBy + HOUR).phase, 'awarded');
+  const board = s.worker.board;
+  assert.deepEqual(board.outcomes(g.deliverBy + 30 * HOUR), [], 'no miss inside the agreed time plus grace');
+  assert.equal(board.outcomes(g.dueBy + 25 * HOUR)[0].kind, 'missed');
+});
+
+test('spam cap: one address cannot flood the board with open gigs', async t => {
+  const s = await setup(t);
+  const spammer = await newWallet();
+  let refused = 0;
+  for (let i = 0; i < 55; i++) {
+    const gig = signMessage(spammer, 'gig', { title: `spam ${i}`, brief: 'x', budget: '1', deliverBy: Date.now() + HOUR, expiresAt: Date.now() + HOUR });
+    try { s.worker.ingest(gig, { remote: true }); } catch { refused++; }
+  }
+  assert.equal(refused, 5);
+});
+
+function stripAward(a) {
+  const { gig, bid, worker, rail, lockId, hashLock, amount, refundEpoch } = a;
+  return { gig, bid, worker, rail, lockId, hashLock, amount, refundEpoch };
+}
+
+test('Board alone: replay is the same whatever order the messages arrive in', async () => {
+  const client = await newWallet();
+  const worker = await newWallet();
+  const now = Date.now();
+  const gig = signMessage(client, 'gig', { title: 't', brief: 'b', budget: '1', deliverBy: now + HOUR, expiresAt: now + HOUR }, now);
+  const bid = signMessage(worker, 'bid', { gig: gig.id, price: '1', etaHours: 1 }, now + 1);
+  const withdraw = signMessage(client, 'withdraw', { gig: gig.id }, now + 2);
+  for (const sequence of [[gig, bid, withdraw], [withdraw, bid, gig]]) {
+    const b = new Board();
+    for (const m of sequence) b.add(m);
+    assert.equal(b.gigs.get(gig.id).state, 'withdrawn');
+  }
+});

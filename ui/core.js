@@ -68,8 +68,39 @@ export function toggleDark() {
 function themeButton() {
   const dark = isDark(resolvedTheme());
   return h('button', { class: 'btn ghost sm theme-toggle', type: 'button', onclick: toggleDark,
-    title: `Switch to ${dark ? 'light' : 'dark'} theme (d)`, 'aria-label': `Switch to ${dark ? 'light' : 'dark'} theme` }, dark ? '☀' : '☾');
+    title: `Switch to ${dark ? 'light' : 'dark'} theme (d)`, 'aria-label': `Switch to ${dark ? 'light' : 'dark'} theme` }, icon(dark ? 'sun' : 'moon'));
 }
+
+// ---------- icons ----------
+// One consistent line-icon set, drawn as inline SVG (allowed by the CSP: no scripts, no external files).
+const ICONS = {
+  sun: [['circle', { cx: 12, cy: 12, r: 4 }], ['path', { d: 'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4' }]],
+  moon: [['path', { d: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z' }]],
+  search: [['circle', { cx: 11, cy: 11, r: 7 }], ['path', { d: 'M20 20l-3.5-3.5' }]],
+  briefcase: [['rect', { x: 3, y: 7, width: 18, height: 13, rx: 2 }], ['path', { d: 'M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18' }]],
+  inbox: [['path', { d: 'M22 12h-6l-2 3h-4l-2-3H2' }], ['path', { d: 'M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z' }]],
+  user: [['circle', { cx: 12, cy: 8, r: 4 }], ['path', { d: 'M4 21a8 8 0 0 1 16 0' }]],
+  sliders: [['path', { d: 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0' }], ['circle', { cx: 16, cy: 6, r: 2 }], ['circle', { cx: 10, cy: 12, r: 2 }], ['circle', { cx: 18, cy: 18, r: 2 }]],
+  refresh: [['path', { d: 'M20 11a8 8 0 1 0-2.3 5.7' }], ['path', { d: 'M20 4v7h-7' }]],
+  home: [['path', { d: 'M3 11l9-8 9 8' }], ['path', { d: 'M5 10v10h14V10' }]],
+  scale: [['path', { d: 'M12 3v18M5 21h14M6 7h12M6 7l-3 7a3 3 0 0 0 6 0zM18 7l-3 7a3 3 0 0 0 6 0z' }]],
+};
+/** An inline SVG icon by name, or null for an unknown name. */
+export function icon(name) {
+  const shapes = ICONS[name];
+  if (!shapes) return null;
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'currentColor',
+    'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false', class: 'icon' })) svg.setAttribute(k, String(v));
+  for (const [tag, attrs] of shapes) {
+    const el = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    svg.append(el);
+  }
+  return svg;
+}
+const icoOf = name => h('span', { class: 'ico' }, icon(name) ?? document.createTextNode(name ?? '•'));
 
 let token = null;
 let app = null;
@@ -526,13 +557,13 @@ function locked() {
 }
 
 function nav() {
-  const routes = [...app.routes, { id: 'settings', label: app.settingsLabel ?? 'Personalize', ico: '⚙', key: ',' }].filter(r => !r.hidden);
+  const routes = [...app.routes, { id: 'settings', label: app.settingsLabel ?? 'Personalize', ico: 'sliders', key: ',' }].filter(r => !r.hidden);
   const navAs = app.routes.find(r => r.id === state.route)?.navAs;
   const active = (typeof navAs === 'function' ? navAs(state.arg) : navAs) ?? state.route;
   clear(els.nav).append(...routes.map(r => {
     const badge = r.badge?.();
     return h('a', { class: 'nav' + (active === r.id ? ' on' : ''), href: '#/' + r.id, title: r.label + (r.key ? ` (g ${r.key})` : ''), 'aria-current': active === r.id ? 'page' : undefined },
-      h('span', { class: 'ico', text: r.ico ?? '•' }), h('span', { class: 'lbl', text: r.label }), badge ? h('span', { class: 'badge', text: String(badge) }) : null);
+      icoOf(r.ico), h('span', { class: 'lbl', text: r.label }), badge ? h('span', { class: 'badge', text: String(badge) }) : null);
   }));
 }
 
@@ -598,7 +629,7 @@ export async function refreshNow() {
 
 // ---------- command palette and keys ----------
 function commands() {
-  const routes = [...app.routes.filter(r => !r.hidden), { id: 'settings', label: app.settingsLabel ?? 'Personalize', ico: '⚙' }];
+  const routes = [...app.routes.filter(r => !r.hidden), { id: 'settings', label: app.settingsLabel ?? 'Personalize', ico: 'sliders' }];
   return [
     ...routes.map(r => ({ label: 'Go to ' + r.label, group: 'Navigate', run: () => go(r.id) })),
     ...(app.commands?.() ?? []),
@@ -801,12 +832,12 @@ export async function boot(definition) {
     h('a', { class: 'brand', href: '#/' }, h('img', { src: '/icon.svg', alt: '' }), h('span', { class: 'brand-name', text: app.name }),
       app.tagline ? h('span', { class: 'brand-tag', text: app.tagline }) : null),
     els.nav, h('div', { class: 'spacer' }),
-    h('button', { class: 'nav cmd', type: 'button', onclick: palette, title: 'Search and commands (⌘K)' }, h('span', { class: 'ico', text: '⌕' }), h('span', { class: 'lbl', text: 'Search' }), h('kbd', { class: 'lbl', text: '⌘K' })),
+    h('button', { class: 'nav cmd', type: 'button', onclick: palette, title: 'Search and commands (⌘K)' }, icoOf('search'), h('span', { class: 'lbl', text: 'Search' }), h('kbd', { class: 'lbl', text: '⌘K' })),
     h('div', { class: 'muted small lbl version', text: `v${state.info.version ?? ''}` }));
   const top = h('header', { class: 'top' },
     h('button', { class: 'btn ghost sm menu-btn', type: 'button', text: '☰', 'aria-label': 'Menu', onclick: () => side.classList.toggle('open') }),
     els.title, h('span', { class: 'grow' }), els.actions, els.live, els.theme = themeButton(),
-    h('button', { class: 'btn ghost sm', type: 'button', onclick: refreshNow, title: 'Refresh now (r)', 'aria-label': 'Refresh now' }, '⟳'),
+    h('button', { class: 'btn ghost sm', type: 'button', onclick: refreshNow, title: 'Refresh now (r)', 'aria-label': 'Refresh now' }, icon('refresh')),
     h('button', { class: 'btn ghost sm', type: 'button', onclick: palette, title: 'Search and commands (⌘K)', 'aria-label': 'Search and commands' }, '⌘K'));
   document.body.replaceChildren(h('div', { class: 'shell' }, side, h('main', { class: 'main' }, top, els.page)));
   document.addEventListener('keydown', onKey);

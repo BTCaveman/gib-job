@@ -4,8 +4,8 @@
 import { checkConsent } from './consent.mjs';
 
 const READ = ['me', 'list', 'get', 'inbox', 'reputation', 'credit', 'odds', 'awardQuote', 'escrow'];
-const WRITE = ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'review', 'unlink'];
-const MONEY = ['award', 'accept', 'refund'];
+const WRITE = ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'review', 'unlink', 'dispute', 'answer'];
+const MONEY = ['award', 'accept', 'refund', 'rule'];
 
 export function dashboardApi(node) {
   const call = (method, params) => node[method](params);
@@ -23,6 +23,7 @@ export function dashboardApi(node) {
     const c = node.config;
     return {
       network: c.network, rail: c.rail?.type, limits: c.limits, reviewWindowHours: c.reviewWindowHours, actor: c.actor,
+      arbiter: { enabled: c.arbiter?.enabled === true }, disputeWindowHours: c.disputeWindowHours,
       credit: { anchors: c.credit?.anchors ?? [], minWorkerScore: c.credit?.minWorkerScore ?? 0, minClientScore: c.credit?.minClientScore ?? 0,
         provider: c.credit?.provider, chainRpcUrl: c.credit?.chainRpcUrl ?? null },
       links: node.board.linksOf(node.address),
