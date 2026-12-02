@@ -3,10 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import createTestnet from 'hyperdht/testnet.js';
-import { GigNode, DEFAULTS } from '../src/node.mjs';
+import { GigNode } from '../src/node.mjs';
 import { MockRail } from '../src/rails/mock.mjs';
 import { checkConsent } from '../src/mcp.mjs';
-import { newWallet, tempDir, until } from './helpers.mjs';
+import { DEFAULTS, newWallet, tempDir, until } from './helpers.mjs';
 
 async function pair(t, { epochMs = 180_000, network = 'test-' + Math.random() } = {}) {
   const dir = tempDir(t);

@@ -3,11 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { GigNode, DEFAULTS } from '../src/node.mjs';
+import { GigNode } from '../src/node.mjs';
 import { MockRail } from '../src/rails/mock.mjs';
 import { HtlcRail } from '../src/rails/htlc.mjs';
 import { signMessage } from '../src/protocol.mjs';
-import { newWallet, tempDir } from './helpers.mjs';
+import { DEFAULTS, newWallet, tempDir } from './helpers.mjs';
 
 async function setup(t, { epochMs } = {}) {
   const dir = tempDir(t);

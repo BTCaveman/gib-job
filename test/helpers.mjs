@@ -3,6 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createConfig, ENV } from 'trac-msb/src/config/env.js';
 import { WalletProvider } from 'trac-wallet';
+import { DEFAULTS as NODE_DEFAULTS } from '../src/node.mjs';
+
+// Tests never talk to a real Agent Credit that may be running on this machine.
+export const DEFAULTS = Object.freeze({ ...NODE_DEFAULTS, credit: { ...NODE_DEFAULTS.credit, provider: 'builtin' } });
 
 const config = createConfig(ENV.TESTNET1);
 export const newWallet = () => new WalletProvider(config).generate({ derivationPath: config.derivationPath });

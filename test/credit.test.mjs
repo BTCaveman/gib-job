@@ -3,10 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { GigNode, DEFAULTS, loadConfig } from '../src/node.mjs';
+import { GigNode, loadConfig } from '../src/node.mjs';
 import { MockRail } from '../src/rails/mock.mjs';
 import { CreditModel, UNCONNECTED_CAP } from '../src/credit.mjs';
-import { newWallet, tempDir } from './helpers.mjs';
+import { DEFAULTS, newWallet, tempDir } from './helpers.mjs';
 
 const DAY = 86_400_000;
 
@@ -218,7 +218,7 @@ test('minimum scores: clients can refuse low-credit workers, workers can skip lo
   await assert.rejects(w.nodes.client.awardQuote({ gig: gig.id, bid }), /below your credit.minWorkerScore of 300/);
   w.nodes.client.config.credit.minWorkerScore = 0;
   const quote = await w.nodes.client.awardQuote({ gig: gig.id, bid });
-  assert.deepEqual(quote.workerCredit, { score: 265, tier: 'unproven', capped: false });
+  assert.deepEqual(quote.workerCredit, { score: 265, tier: 'unproven', capped: false, source: 'built-in' });
 });
 
 test('credit shows up where decisions are made: list, gig detail, bids, escrow warnings, me', async t => {

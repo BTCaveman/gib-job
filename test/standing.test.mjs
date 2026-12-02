@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { exportWallet } from 'trac-wallet';
-import { GigNode, DEFAULTS } from '../src/node.mjs';
+import { GigNode } from '../src/node.mjs';
 import { MockRail } from '../src/rails/mock.mjs';
 import { signMessage, signLinkProof, verifyMessage } from '../src/protocol.mjs';
 import { loadOtherWallet } from '../src/wallet.mjs';
-import { newWallet, tempDir } from './helpers.mjs';
+import { DEFAULTS, newWallet, tempDir } from './helpers.mjs';
 
 const TNK = 10n ** 18n;
 

@@ -2,9 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { GigNode, DEFAULTS } from '../src/node.mjs';
+import { GigNode } from '../src/node.mjs';
 import { MockRail } from '../src/rails/mock.mjs';
-import { newWallet, tempDir } from './helpers.mjs';
+import { DEFAULTS, newWallet, tempDir } from './helpers.mjs';
 
 async function pair(t) {
   const dir = tempDir(t);

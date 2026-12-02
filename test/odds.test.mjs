@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { GigNode, DEFAULTS } from '../src/node.mjs';
+import { GigNode } from '../src/node.mjs';
 import { MockRail } from '../src/rails/mock.mjs';
 import { estimateOdds } from '../src/odds.mjs';
-import { newWallet, tempDir } from './helpers.mjs';
+import { DEFAULTS, newWallet, tempDir } from './helpers.mjs';
 
 // A small offline world: nodes share messages by direct ingest, money moves on a shared mock ledger.
 async function world(t, names) {

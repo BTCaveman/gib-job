@@ -74,6 +74,9 @@ Free writes (signed messages, no money): `gig_post`, `gig_interest`, `gig_bid`, 
 - Trust comes from the user's own completed gigs and from `credit.anchors` in `config.json`. Only the user may
   change anchors or the minimums (`credit.minWorkerScore`, `credit.minClientScore`). If an award or bid is refused
   because of a minimum, tell the user the score and reasons; do not look for a way around it.
+- **Source.** Every score carries `source`: `agent-credit` (the separate Agent Credit app, when it is running) or
+  `built-in`. If `gig_credit` shows `fallback`, Agent Credit was not reachable; mention it only if the user asks
+  why scores look different. `gig_me` → `creditService` shows the provider and its health.
 - **Chain standing** (`standing` in `gig_credit`): Trac whitelisted, validator, staked TNK, possibly through a
   linked wallet (`via`). A whitelisted or validator identity was vetted by Trac and is worth mentioning. If
   `chainError` says no RPC is set, standing is unknown: say so rather than treating it as "not whitelisted".

@@ -19,6 +19,8 @@ const SETTLEMENT_FINAL = new Set(['verified', 'failed']);
 const CHAIN_TTL_MS = 6 * HOUR;          // how long Trac account data stays fresh
 const CHAIN_ERROR_TTL_MS = 30 * 60_000; // retry a failed lookup after this
 const CHAIN_TIMEOUT_MS = 10_000;
+const SERVICE_TIMEOUT_MS = 5_000;          // Agent Credit answers locally; do not hang on it
+const SERVICE_FRESH_MS = 10 * 60_000;      // how long a score from Agent Credit is used before falling back
 export const DEFAULTS = Object.freeze({
   network: 'testnet',
   rail: { type: 'mock' },
@@ -28,7 +30,10 @@ export const DEFAULTS = Object.freeze({
   // Credit scores. anchors: addresses you trust besides yourself. The minimums are off (0) by default.
   // chainRpcUrl: a Trac Network RPC (for example the local node the Trac Testnet Challenge app runs) to read
   // whitelist, validator and stake data from. Defaults to rail.rpcUrl on the trac-htlc rail.
-  credit: { anchors: [], minWorkerScore: 0, minClientScore: 0, chainRpcUrl: null, trustTracWhitelisted: true },
+  // provider: "auto" uses the Agent Credit app (serviceUrl, local only) when it runs, and the built-in score otherwise;
+  // "builtin" never asks Agent Credit.
+  credit: { anchors: [], minWorkerScore: 0, minClientScore: 0, chainRpcUrl: null, trustTracWhitelisted: true,
+    provider: 'auto', serviceUrl: 'http://127.0.0.1:47320' },
 });
 
 export function privateDir(path) {
@@ -67,6 +72,8 @@ export class GigNode {
     this.settlementsFile = join(data, 'settlements.json');
     this.settlements = existsSync(this.settlementsFile) ? JSON.parse(readFileSync(this.settlementsFile, 'utf8')) : {};
     this.settlementsVersion = 0; // bumps whenever settlements or chain data change, to refresh credit scores
+    this.remoteScores = new Map(); // address -> { brief, at } from Agent Credit
+    this.service = { ok: null, error: null, checkedAt: null };
     this.chainFile = join(data, 'chain.json');
     this.chain = existsSync(this.chainFile) ? JSON.parse(readFileSync(this.chainFile, 'utf8')) : {};
     this.creditCache = null;
@@ -115,12 +122,16 @@ export class GigNode {
     this.verifyTimer = setInterval(background, 5 * 60_000);
     this.verifyTimer.unref?.();
     background();
+    this.serviceTimer = setInterval(() => this.refreshServiceScores().catch(() => {}), 60_000);
+    this.serviceTimer.unref?.();
+    this.refreshServiceScores().catch(() => {});
     return this;
   }
 
   async stop() {
     clearInterval(this.sweepTimer);
     clearInterval(this.verifyTimer);
+    clearInterval(this.serviceTimer);
     await this.gossip?.stop();
   }
 
@@ -227,6 +238,7 @@ export class GigNode {
       balanceTnk: balance, ...(railError && { railError }), peers: this.gossip?.peerCount ?? 0,
       gigs: this.board.gigs.size, limits: this.config.limits, reputation: this.board.reputation(this.address),
       credit: this.#creditBrief(this.address),
+      creditService: { provider: this.#serviceUrl() ? 'agent-credit (with built-in fallback)' : 'built-in', ...this.service },
     };
   }
 
@@ -280,22 +292,89 @@ export class GigNode {
     return model;
   }
 
-  /** Credit score of an address (default: you) from this node's point of view, with the reasons. */
+  // ---------- Agent Credit (separate app) ----------
+
+  #serviceUrl() {
+    const c = this.config.credit ?? DEFAULTS.credit;
+    if (c.provider === 'builtin') return null;
+    const url = c.serviceUrl ?? DEFAULTS.credit.serviceUrl;
+    // Local only: the score service runs on this machine, and Gig Board's permissions allow only localhost.
+    return typeof url === 'string' && /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?\/?$/.test(url) ? url.replace(/\/+$/, '') : null;
+  }
+
+  async #service(path) {
+    const url = this.#serviceUrl();
+    if (!url) throw new Error('Agent Credit is not configured (credit.provider is builtin or serviceUrl is not local).');
+    try {
+      const response = await fetch(url + path, { signal: AbortSignal.timeout(SERVICE_TIMEOUT_MS) });
+      const json = await response.json();
+      if (!response.ok) throw new Error(json?.error ?? `HTTP ${response.status}`);
+      if (json?.source !== 'agent-credit') throw new Error('The service at credit.serviceUrl is not Agent Credit.');
+      this.service = { ok: true, error: null, checkedAt: Date.now() };
+      return json;
+    } catch (error) {
+      const message = error.name === 'TimeoutError' ? 'timed out' : error.cause?.code ?? error.message;
+      this.service = { ok: false, error: message, checkedAt: Date.now() };
+      throw new Error(`Agent Credit unavailable: ${message}`);
+    }
+  }
+
+  static #validBrief(b) {
+    return b && Number.isInteger(b.score) && b.score >= 0 && b.score <= 1000 && typeof b.tier === 'string' && typeof b.capped === 'boolean';
+  }
+
+  /** Fetch short scores from Agent Credit for the given addresses (default: everyone on the board). */
+  async refreshServiceScores({ addresses = this.#boardAddresses() } = {}) {
+    if (!this.#serviceUrl()) return { fetched: 0 };
+    const list = [...new Set(addresses)].filter(isAddress);
+    let fetched = 0;
+    for (let i = 0; i < list.length; i += 50) {
+      const chunk = list.slice(i, i + 50);
+      const { scores } = await this.#service(`/v1/scores?addresses=${chunk.join(',')}&viewer=${this.address}`);
+      for (const [address, brief] of Object.entries(scores ?? {})) {
+        if (chunk.includes(address) && GigNode.#validBrief(brief)) {
+          this.remoteScores.set(address, { brief: { score: brief.score, tier: brief.tier, capped: brief.capped }, at: Date.now() });
+          fetched++;
+        }
+      }
+    }
+    return { fetched };
+  }
+
+  /** Credit score of an address (default: you), with the reasons. From Agent Credit when it runs, else built in. */
   async credit({ address = this.address, now } = {}) {
     if (!isAddress(address)) throw new Error('Pass a Trac address.');
     if (now !== undefined && !Number.isFinite(now)) throw new Error('now must be a time in milliseconds.');
+    let fallback = null;
+    if (this.#serviceUrl() && now === undefined) {
+      try {
+        const remote = await this.#service(`/v1/score/${address}?viewer=${this.address}`);
+        if (GigNode.#validBrief(remote) && remote.address === address) {
+          this.remoteScores.set(address, { brief: { score: remote.score, tier: remote.tier, capped: remote.capped }, at: Date.now() });
+          return { ...remote, you: address === this.address, source: 'agent-credit' };
+        }
+        fallback = 'Agent Credit returned an unexpected answer.';
+      } catch (error) {
+        fallback = error.message;
+      }
+    }
     let chainError;
     try { await this.refreshChain({ addresses: [address, ...this.board.linksOf(address)] }); } catch (error) { chainError = error.message; }
     const result = this.#creditModel(now).score(address);
     return {
       ...result, you: address === this.address, linkedWallets: this.board.linksOf(address),
-      ...(chainError && { chainError }),
+      ...(chainError && { chainError }), source: 'built-in', ...(fallback && { fallback }),
       note: 'Seen from your node: trust flows from you and your credit.anchors along completed, verified gigs. ' +
         'A guide for deciding, not a guarantee.',
     };
   }
 
-  #creditBrief(address) { return this.#creditModel().brief(address); }
+  // Short score for lists and gates: Agent Credit's if fetched recently, else the built-in one. Never blocks.
+  #creditBrief(address) {
+    const remote = this.#serviceUrl() && this.remoteScores.get(address);
+    if (remote && Date.now() - remote.at < SERVICE_FRESH_MS) return { ...remote.brief, source: 'agent-credit' };
+    return { ...this.#creditModel().brief(address), source: 'built-in' };
+  }
 
   #chainUrl() {
     const url = this.config.credit?.chainRpcUrl ?? (this.rail?.name === 'trac-htlc' ? this.rail.rpcUrl : null);
@@ -522,6 +601,7 @@ export class GigNode {
     if (units(b.price) > units(this.config.limits.maxAwardTnk)) {
       throw new Error(`This bid (${b.price} TNK) is above your limit of ${this.config.limits.maxAwardTnk} TNK. Raise limits.maxAwardTnk in config.json to allow it.`);
     }
+    await this.refreshServiceScores({ addresses: [b.worker] }).catch(() => {}); // freshest score before gating
     const workerCredit = this.#creditBrief(b.worker);
     const minWorker = Number(this.config.credit?.minWorkerScore ?? 0);
     if (minWorker && workerCredit.score < minWorker) {
