@@ -1,0 +1,25 @@
+{
+  "name": "gig-board",
+  "version": "0.1.0",
+  "description": "A peer-to-peer gig board for agents: post work, bid, and get paid through Trac TNK hash-lock escrow.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "gigboard": "./bin/gigboard.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "b4a": "1.8.1",
+    "hyperdht": "6.29.6",
+    "hyperswarm": "4.14.2",
+    "trac-msb": "https://codeload.github.com/Trac-Systems/main_settlement_bus/tar.gz/fabc69d2556ee3633acd387b54c32454402636aa",
+    "trac-wallet": "2.1.3"
+  }
+}

@@ -1,0 +1,89 @@
+// Mock settlement rail: a JSON ledger file shared by local nodes. For tests and demos only.
+// It enforces the same rules as the native Trac HTLC: claim with the preimage before the
+// refund epoch pays the claim address; refund at or after the refund epoch returns the funds.
+import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { units, tnk } from '../board.mjs';
+
+export class MockRail {
+  constructor({ ledgerFile, address, epochMs = 180_000, startBalance = '100' }) {
+    this.name = 'mock';
+    this.ledgerFile = ledgerFile;
+    this.address = address;
+    this.epochMs = epochMs;
+    this.startBalance = startBalance;
+  }
+
+  #read() {
+    if (!existsSync(this.ledgerFile)) return { balances: {}, escrows: {} };
+    return JSON.parse(readFileSync(this.ledgerFile, 'utf8'));
+  }
+  #write(ledger) {
+    const tmp = this.ledgerFile + '.' + process.pid + '.tmp';
+    writeFileSync(tmp, JSON.stringify(ledger, null, 1));
+    renameSync(tmp, this.ledgerFile);
+  }
+  #balance(ledger, address) {
+    if (ledger.balances[address] === undefined) ledger.balances[address] = units(this.startBalance).toString();
+    return BigInt(ledger.balances[address]);
+  }
+
+  async currentEpoch() { return BigInt(Math.floor(Date.now() / this.epochMs)); }
+  async balance(address = this.address) {
+    const ledger = this.#read();
+    const value = this.#balance(ledger, address);
+    this.#write(ledger);
+    return tnk(value);
+  }
+
+  async lock({ amount, claimAddress, hashLock, refundEpoch, metadata }) {
+    const ledger = this.#read();
+    const value = units(amount);
+    const have = this.#balance(ledger, this.address);
+    if (have < value) throw new Error(`Not enough TNK: have ${tnk(have)}, need ${amount}.`);
+    if (BigInt(refundEpoch) <= await this.currentEpoch()) throw new Error('Refund epoch must be in the future.');
+    ledger.balances[this.address] = (have - value).toString();
+    const lockId = createHash('sha256').update(randomBytes(32)).digest('hex');
+    ledger.escrows[lockId] = {
+      lockId, status: 'LOCKED', lockerAddress: this.address, claimRecipientAddress: claimAddress,
+      refundRecipientAddress: this.address, amount: value.toString(), hashLock, refundEpoch: String(refundEpoch),
+      metadata: metadata ? Buffer.from(metadata).toString('hex') : null,
+    };
+    this.#write(ledger);
+    return { lockId, tx: lockId };
+  }
+
+  async get(lockId) {
+    const escrow = this.#read().escrows[lockId];
+    if (!escrow) return null;
+    return { ...escrow, amount: tnk(BigInt(escrow.amount)) };
+  }
+
+  async claim({ lockId, preimage }) {
+    const ledger = this.#read();
+    const escrow = ledger.escrows[lockId];
+    if (!escrow) throw new Error('Escrow not found.');
+    if (escrow.status !== 'LOCKED') throw new Error(`Escrow is ${escrow.status}.`);
+    if (await this.currentEpoch() >= BigInt(escrow.refundEpoch)) throw new Error('Refund epoch reached; claim is closed.');
+    const hash = createHash('sha256').update(Buffer.from(preimage, 'hex')).digest('hex');
+    if (hash !== escrow.hashLock) throw new Error('Preimage does not match the hash lock.');
+    escrow.status = 'CLAIMED';
+    ledger.balances[escrow.claimRecipientAddress] =
+      (this.#balance(ledger, escrow.claimRecipientAddress) + BigInt(escrow.amount)).toString();
+    this.#write(ledger);
+    return { tx: createHash('sha256').update('claim' + lockId).digest('hex') };
+  }
+
+  async refund({ lockId }) {
+    const ledger = this.#read();
+    const escrow = ledger.escrows[lockId];
+    if (!escrow) throw new Error('Escrow not found.');
+    if (escrow.status !== 'LOCKED') throw new Error(`Escrow is ${escrow.status}.`);
+    if (await this.currentEpoch() < BigInt(escrow.refundEpoch)) throw new Error('Refund epoch not reached yet.');
+    escrow.status = 'REFUNDED';
+    ledger.balances[escrow.refundRecipientAddress] =
+      (this.#balance(ledger, escrow.refundRecipientAddress) + BigInt(escrow.amount)).toString();
+    this.#write(ledger);
+    return { tx: createHash('sha256').update('refund' + lockId).digest('hex') };
+  }
+}

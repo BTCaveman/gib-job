@@ -1,0 +1,135 @@
+#!/usr/bin/env node
+// gigboard start | stop | status | health | mcp | key info | config [key value]
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { GigNode, loadConfig, privateDir } from '../src/node.mjs';
+import { serveControl, callControl, readControl } from '../src/control.mjs';
+import { ensureWallet, loadWallet, walletFile } from '../src/wallet.mjs';
+import { MockRail } from '../src/rails/mock.mjs';
+import { HtlcRail, htlcConfig } from '../src/rails/htlc.mjs';
+
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const argv = process.argv.slice(2);
+const flag = name => {
+  const i = argv.indexOf('--' + name);
+  return i === -1 ? undefined : argv[i + 1];
+};
+const has = name => argv.includes('--' + name);
+const data = resolve(flag('data') ?? process.env.GIGBOARD_DATA ?? join(homedir(), '.gig-board'));
+const out = value => process.stdout.write(JSON.stringify(value, null, 2) + '\n');
+
+export function buildRail(config, wallet) {
+  const rail = config.rail ?? {};
+  if (rail.type === 'mock') {
+    return new MockRail({ ledgerFile: rail.ledgerFile ?? join(data, 'mock-ledger.json'), address: wallet.address, epochMs: rail.epochMs });
+  }
+  if (rail.type === 'trac-htlc') {
+    return new HtlcRail({ rpcUrl: rail.rpcUrl, wallet, config: htlcConfig({ networkId: rail.networkId }), epochMs: rail.epochMs });
+  }
+  throw new Error(`Unknown rail type "${rail.type}". Use "mock" or "trac-htlc".`);
+}
+
+async function isRunning() {
+  const control = readControl(data);
+  if (!control) return false;
+  try {
+    const response = await fetch(`http://127.0.0.1:${control.port}/health`, { signal: AbortSignal.timeout(2000) });
+    return response.ok;
+  } catch { return false; }
+}
+
+async function start() {
+  privateDir(data);
+  if (await isRunning()) throw new Error('Gig Board is already running for this data folder.');
+  const config = loadConfig(data);
+  const { wallet, created } = await ensureWallet(data);
+  if (created) console.log(`Created a new Trac wallet: ${wallet.address}`);
+  const rail = buildRail(config, wallet);
+  const node = new GigNode({ data, wallet, rail, config: { ...config, network: `${config.network}:${rail.name}` } });
+  await node.start();
+  let control;
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    console.log('Stopping Gig Board…');
+    setTimeout(() => process.exit(0), 5000).unref();
+    await control?.close().catch(() => {});
+    await node.stop().catch(() => {});
+    process.exit(0);
+  };
+  control = await serveControl(node, { data, onShutdown: shutdown });
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  node.gossip?.on('peers', count => console.log(`peers: ${count}`));
+  console.log(`Gig Board ${VERSION} running. Address ${wallet.address}. Rail ${rail.name}${rail.name === 'mock' ? ' (practice money, not real TNK)' : ''}. Network ${node.config.network}.`);
+}
+
+async function status() {
+  const running = await isRunning();
+  if (!running) {
+    const address = existsSync(walletFile(data)) ? (await loadWallet(data).catch(() => null))?.address : null;
+    return { running: false, version: VERSION, data, address, rail: loadConfig(data).rail.type };
+  }
+  const me = await callControl(data, 'me');
+  return { running: true, version: VERSION, data, ...me };
+}
+
+async function main() {
+  const [command, sub] = argv;
+  switch (command) {
+    case 'start': return start();
+    case 'stop': {
+      if (!(await isRunning())) return out({ stopped: true, wasRunning: false });
+      const { pid } = readControl(data);
+      await callControl(data, 'shutdown').catch(() => {});
+      const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      for (let i = 0; i < 50 && alive(); i++) await delay(200);
+      const stopped = !alive();
+      out({ stopped });
+      return process.exit(stopped ? 0 : 1);
+    }
+    case 'status': return out(await status());
+    case 'health': {
+      const s = await status();
+      out({ running: s.running, peers: s.peers ?? 0 });
+      return process.exit(s.running ? 0 : 1);
+    }
+    case 'mcp': {
+      const { runMcp } = await import('../src/mcp.mjs');
+      return runMcp({ data, version: VERSION });
+    }
+    case 'key': {
+      if (sub !== 'info') throw new Error('Usage: gigboard key info [--file PATH]');
+      const file = flag('file');
+      const wallet = await loadWallet(data, file ? { file: existsSync(join(file, 'keypair.json')) ? join(file, 'keypair.json') : file } : {});
+      return out({ address: wallet.address, note: 'Trac testnet wallet: your Gig Board identity and escrow payer/payee.' });
+    }
+    case 'config': {
+      privateDir(data);
+      const file = join(data, 'config.json');
+      const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+      if (sub) {
+        const value = argv[2];
+        if (value === undefined) throw new Error('Usage: gigboard config <key.path> <value>');
+        const keys = sub.split('.');
+        let target = saved;
+        for (const key of keys.slice(0, -1)) target = target[key] ??= {};
+        target[keys.at(-1)] = /^-?\d+$/.test(value) && !keys.at(-1).endsWith('Tnk') ? Number(value) : value;
+        writeFileSync(file, JSON.stringify(saved, null, 2), { mode: 0o600 });
+      }
+      return out(loadConfig(data));
+    }
+    case 'version': return out({ version: VERSION });
+    default:
+      console.log('Usage: gigboard start|stop|status|health|mcp|key info|config [key value]|version [--data DIR]');
+      if (command && !has('help')) process.exit(2);
+  }
+}
+
+main().catch(error => {
+  console.error(error.message);
+  process.exit(1);
+});
