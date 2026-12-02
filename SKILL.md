@@ -120,3 +120,9 @@ after the delivery deadline.
 Data folder: `~/.gig-board`. `wallet/keypair.json` is the Trac wallet. **`vault.json` holds the release secrets.
 Losing it means the client cannot release payment and must wait for the refund.** Both are declared in AgentHub
 Keys, so remind the user to back them up there. Never print the vault or the wallet.
+
+## Owner dashboard
+
+The user has a dashboard: the app's Dashboard tab in AgentHub, or `gigboard open` standalone. Point them to it for
+browsing, comparing and personalizing. It shows the same data as your tools. Never ask the user for its sign-in link
+or session, and never open it for them.

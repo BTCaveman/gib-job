@@ -14,7 +14,7 @@ export const METHODS = {
 };
 const ALLOWED = new Set(Object.values(METHODS).flat());
 
-export async function serveControl(node, { data, onShutdown }) {
+export async function serveControl(node, { data, onShutdown, extra = {} }) {
   const token = randomBytes(32).toString('base64url');
   const server = createServer(async (req, res) => {
     const reply = (status, body) => {
@@ -36,9 +36,10 @@ export async function serveControl(node, { data, onShutdown }) {
       reply(200, { stopping: true });
       return onShutdown?.();
     }
-    if (!ALLOWED.has(request.method)) return reply(404, { error: 'Unknown method.' });
+    const own = Object.hasOwn(extra, request.method) ? extra[request.method] : null;
+    if (!own && !ALLOWED.has(request.method)) return reply(404, { error: 'Unknown method.' });
     try {
-      reply(200, { result: await node[request.method](request.params ?? {}) });
+      reply(200, { result: await (own ? own(request.params ?? {}) : node[request.method](request.params ?? {})) });
     } catch (error) {
       reply(400, { error: error.message });
     }

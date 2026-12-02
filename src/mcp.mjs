@@ -3,7 +3,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { callControl } from './control.mjs';
-import { units } from './board.mjs';
+import { checkConsent } from './consent.mjs';
 
 const string = { type: 'string' };
 const gigId = { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Gig ID (64 hex characters).' };
@@ -62,22 +62,7 @@ export const TOOLS = [
     { name: { type: 'string', enum: ['you', 'peers', 'open', 'mine', 'inbox'] } }, ['name'], read],
 ];
 
-const sameAmount = (a, b) => {
-  try { return units(String(a)) === units(String(b)); } catch { return false; }
-};
-
-/** Check confirmTnk against the amount the tool would actually move. */
-export async function checkConsent(call, method, args) {
-  if (!['award', 'accept', 'refund'].includes(method)) return;
-  if (args.confirmTnk === undefined) throw new Error('This tool moves TNK. Show the amount to the user and pass the approved amount as confirmTnk.');
-  const expected = method === 'award'
-    ? (await call('awardQuote', { gig: args.gig, bid: args.bid })).amountTnk
-    : (await call('get', { gig: args.gig })).award?.amount;
-  if (!expected) throw new Error('Nothing to move for this gig.');
-  if (!sameAmount(args.confirmTnk, expected)) {
-    throw new Error(`confirmTnk ${args.confirmTnk} does not match the ${expected} TNK this would move. Ask the user again.`);
-  }
-}
+export { checkConsent };
 
 export async function runMcp({ data, version }) {
   const server = new Server({ name: 'gig-board', version }, { capabilities: { tools: {} } });

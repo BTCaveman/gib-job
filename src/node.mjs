@@ -34,6 +34,7 @@ export const DEFAULTS = Object.freeze({
   // "builtin" never asks Agent Credit.
   credit: { anchors: [], minWorkerScore: 0, minClientScore: 0, chainRpcUrl: null, trustTracWhitelisted: true,
     provider: 'auto', serviceUrl: 'http://127.0.0.1:47320' },
+  dashboard: { port: 47311 }, // owner dashboard on 127.0.0.1; "off" disables it, 0 picks a free port
 });
 
 export function privateDir(path) {
@@ -54,7 +55,8 @@ export function loadConfig(data) {
   const credit = { ...DEFAULTS.credit, ...saved.credit };
   // The CLI stores values as strings; accept a comma-separated anchor list.
   if (typeof credit.anchors === 'string') credit.anchors = credit.anchors.split(',').map(a => a.trim()).filter(Boolean);
-  return { ...DEFAULTS, ...saved, rail: { ...DEFAULTS.rail, ...saved.rail }, limits: { ...DEFAULTS.limits, ...saved.limits }, credit };
+  return { ...DEFAULTS, ...saved, rail: { ...DEFAULTS.rail, ...saved.rail }, limits: { ...DEFAULTS.limits, ...saved.limits }, credit,
+    dashboard: { ...DEFAULTS.dashboard, ...saved.dashboard } };
 }
 
 export class GigNode {

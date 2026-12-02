@@ -1,0 +1,11 @@
+/* Gig Board specifics (shared styles live in core.css) */
+.lanes { display: grid; grid-template-columns: repeat(4, minmax(180px, 1fr)); gap: var(--gap); align-items: start; overflow-x: auto; }
+.lane { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 160px; }
+.lane > header { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px 4px; }
+.gigcard { background: var(--panel); border: 1px solid var(--line); border-radius: calc(var(--radius) - 2px); padding: 10px; display: grid; gap: 6px; box-shadow: var(--shadow); transition: transform var(--speed); }
+.gigcard:hover { transform: translateY(-1px); border-color: var(--line-2); }
+.gigcard.overdue { border-left: 3px solid var(--bad); }
+.gigcard .gtitle { font-weight: 600; overflow-wrap: anywhere; }
+.stars { color: var(--warn); letter-spacing: 1px; }
+.timeline .unread { box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent-soft) 40%, transparent); }
+@media (max-width: 900px) { .lanes { grid-template-columns: repeat(4, 260px); } }

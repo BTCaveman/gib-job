@@ -1,0 +1,119 @@
+// Owner dashboard server: sign-in, session, host and CSP rules. Shared by Gig Board and Agent Credit (keep in sync).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { request } from 'node:http';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { serveDashboard } from '../src/dashboard.mjs';
+
+function raw(port, path, { method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path, method, headers: { host: `127.0.0.1:${port}`, ...headers } }, res => {
+      let text = '';
+      res.on('data', d => { text += d; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text, json: (() => { try { return JSON.parse(text); } catch { return null; } })() }));
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+async function setup(t, api = { echo: async p => ({ got: p }) }) {
+  const data = mkdtempSync(join(tmpdir(), 'dash-test-'));
+  const ui = join(data, 'ui');
+  mkdirSync(ui);
+  writeFileSync(join(ui, 'index.html'), '<!doctype html><title>x</title>');
+  writeFileSync(join(ui, 'core.js'), 'export {}');
+  const dash = await serveDashboard({ data, port: 0, uiDir: ui, api, info: { name: 'Test' } });
+  t.after(async () => { await dash.close(); rmSync(data, { recursive: true, force: true }); });
+  const signIn = async () => {
+    const { url } = dash.ticket();
+    const res = await raw(dash.port, new URL(url).pathname + new URL(url).search);
+    assert.equal(res.status, 302);
+    return res.headers.location.split('#s=')[1];
+  };
+  const call = (token, name, params = {}, headers = {}) => raw(dash.port, '/api/' + name, {
+    method: 'POST', body: JSON.stringify(params),
+    headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }), ...headers },
+  });
+  return { dash, data, signIn, call };
+}
+
+test('a sign-in link works once and starts a session', async t => {
+  const { dash, signIn, call } = await setup(t);
+  const { url, expiresIn } = dash.ticket();
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/auth\?ticket=/);
+  assert.equal(expiresIn, 60);
+  const path = new URL(url).pathname + new URL(url).search;
+  const first = await raw(dash.port, path);
+  assert.equal(first.status, 302);
+  assert.match(first.headers.location, /^\/#s=[A-Za-z0-9_-]{40,}$/);
+  assert.equal(first.headers['set-cookie'], undefined, 'no cookies: nothing for other sites to ride on');
+  assert.equal((await raw(dash.port, path)).status, 401, 'a used ticket is refused');
+  assert.equal((await raw(dash.port, '/auth?ticket=made-up')).status, 401);
+  const token = await signIn();
+  const res = await call(token, 'echo', { a: 1 });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.json.result, { got: { a: 1 } });
+});
+
+test('api calls need a session, POST and JSON', async t => {
+  const { signIn, call, dash } = await setup(t);
+  assert.equal((await call(null, 'echo')).status, 401);
+  assert.equal((await call('not-a-session-token-at-all-xxxxxxxx', 'echo')).status, 401);
+  const token = await signIn();
+  assert.equal((await raw(dash.port, '/api/echo', { headers: { authorization: 'Bearer ' + token } })).status, 405);
+  assert.equal((await call(token, 'echo', {}, { 'content-type': 'text/plain' })).status, 415, 'no simple cross-site form posts');
+  assert.equal((await call(token, 'nope')).status, 404);
+  assert.equal((await call(token, 'constructor')).status, 404, 'only own api names');
+  assert.equal((await call(token, 'echo', undefined, {})).status, 200);
+});
+
+test('requests for another host name are refused (DNS rebinding)', async t => {
+  const { dash, signIn } = await setup(t);
+  const token = await signIn();
+  for (const host of ['evil.example:' + dash.port, '127.0.0.1:1', 'localhost']) {
+    assert.equal((await raw(dash.port, '/', { headers: { host } })).status, 403, host);
+    assert.equal((await raw(dash.port, '/api/echo', { method: 'POST', body: '{}', headers: { host, authorization: 'Bearer ' + token, 'content-type': 'application/json' } })).status, 403, host);
+  }
+  assert.equal((await raw(dash.port, '/', { headers: { host: `localhost:${dash.port}` } })).status, 200);
+});
+
+test('pages carry a strict content security policy and only listed files are served', async t => {
+  const { dash } = await setup(t);
+  const page = await raw(dash.port, '/');
+  assert.equal(page.status, 200);
+  const csp = page.headers['content-security-policy'];
+  assert.match(csp, /script-src 'self'/);
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /frame-ancestors 'self' http:\/\/127\.0\.0\.1:\* http:\/\/localhost:\*/);
+  assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
+  assert.equal(page.headers['referrer-policy'], 'no-referrer');
+  assert.equal((await raw(dash.port, '/core.js')).status, 200);
+  assert.equal((await raw(dash.port, '/../package.json')).status, 404);
+  assert.equal((await raw(dash.port, '/dashboard-prefs.json')).status, 404);
+});
+
+test('preferences round-trip, are private and limited in size', async t => {
+  const { signIn, call, data } = await setup(t);
+  const token = await signIn();
+  assert.deepEqual((await call(token, 'prefs.get')).json.result, {});
+  const prefs = { theme: 'midnight', aliases: { testtrac1abc: 'Alice' }, layouts: { overview: [{ id: 'x', size: 6 }] } };
+  assert.equal((await call(token, 'prefs.set', { prefs })).status, 200);
+  assert.deepEqual((await call(token, 'prefs.get')).json.result, prefs);
+  assert.equal(statSync(join(data, 'dashboard-prefs.json')).mode & 0o777, 0o600);
+  assert.equal((await call(token, 'prefs.set', { prefs: [1, 2] })).status, 400);
+  const big = { blob: 'x'.repeat(60_000) };
+  assert.equal((await call(token, 'prefs.set', { prefs: big })).status, 200);
+  assert.equal((await call(token, 'prefs.set', { prefs: { blob: 'x'.repeat(70_000) } })).status, 413, 'request body cap');
+});
+
+test('api errors come back as 400 with the message', async t => {
+  const { signIn, call } = await setup(t, { boom: async () => { throw new Error('nope'); } });
+  const token = await signIn();
+  const res = await call(token, 'boom');
+  assert.equal(res.status, 400);
+  assert.equal(res.json.error, 'nope');
+});

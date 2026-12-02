@@ -1,11 +1,14 @@
 #!/usr/bin/env node
-// gigboard start | stop | status | health | mcp | key info | config [key value] | link --keyfile FILE | unlink ADDRESS
+// gigboard start | stop | status | health | open | mcp | key info | config [key value] | link --keyfile FILE | unlink ADDRESS
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { GigNode, loadConfig, privateDir } from '../src/node.mjs';
 import { serveControl, callControl, readControl } from '../src/control.mjs';
+import { serveDashboard } from '../src/dashboard.mjs';
+import { dashboardApi } from '../src/dashboard-api.mjs';
 import { ensureWallet, loadWallet, loadOtherWallet, walletFile } from '../src/wallet.mjs';
 import { signLinkProof } from '../src/protocol.mjs';
 import { MockRail } from '../src/rails/mock.mjs';
@@ -51,6 +54,7 @@ async function start() {
   const node = new GigNode({ data, wallet, rail, config: { ...config, network: `${config.network}:${rail.name}` } });
   await node.start();
   let control;
+  let dashboard;
   let stopping = false;
   const shutdown = async () => {
     if (stopping) return;
@@ -58,14 +62,31 @@ async function start() {
     console.log('Stopping Gig Board…');
     setTimeout(() => process.exit(0), 5000).unref();
     await control?.close().catch(() => {});
+    await dashboard?.close().catch(() => {});
     await node.stop().catch(() => {});
     process.exit(0);
   };
-  control = await serveControl(node, { data, onShutdown: shutdown });
+  if (config.dashboard.port !== 'off' && config.dashboard.port !== false) {
+    try {
+      dashboard = await serveDashboard({
+        data, port: Number(config.dashboard.port) || 0, uiDir: fileURLToPath(new URL('../ui', import.meta.url)),
+        api: dashboardApi(node), info: { name: 'Gig Board', version: VERSION, address: wallet.address },
+      });
+    } catch (error) {
+      console.error(`Dashboard not started: ${error.message}`);
+    }
+  }
+  control = await serveControl(node, { data, onShutdown: shutdown, extra: {
+    dashboardTicket: () => {
+      if (!dashboard) throw new Error('The dashboard is not running.');
+      return dashboard.ticket();
+    },
+  } });
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   node.gossip?.on('peers', count => console.log(`peers: ${count}`));
-  console.log(`Gig Board ${VERSION} running. Address ${wallet.address}. Rail ${rail.name}${rail.name === 'mock' ? ' (practice money, not real TNK)' : ''}. Network ${node.config.network}.`);
+  console.log(`Gig Board ${VERSION} running. Address ${wallet.address}. Rail ${rail.name}${rail.name === 'mock' ? ' (practice money, not real TNK)' : ''}. Network ${node.config.network}.` +
+    (dashboard ? ` Dashboard on 127.0.0.1:${dashboard.port} (open it with: gigboard open).` : ''));
 }
 
 async function status() {
@@ -98,6 +119,8 @@ async function main() {
       out({ running: s.running, peers: s.peers ?? 0 });
       return process.exit(s.running ? 0 : 1);
     }
+    case 'open': // one-time owner sign-in link for the dashboard (AgentHub runs this: manifest dashboard.ticket)
+      return out(await callControl(data, 'dashboardTicket', {}, { timeoutMs: 5000 }));
     case 'mcp': {
       const { runMcp } = await import('../src/mcp.mjs');
       return runMcp({ data, version: VERSION });
@@ -139,7 +162,7 @@ async function main() {
     }
     case 'version': return out({ version: VERSION });
     default:
-      console.log('Usage: gigboard start|stop|status|health|mcp|key info|config [key value]|link --keyfile FILE|unlink ADDRESS|version [--data DIR]');
+      console.log('Usage: gigboard start|stop|status|health|open|mcp|key info|config [key value]|link --keyfile FILE|unlink ADDRESS|version [--data DIR]');
       if (command && !has('help')) process.exit(2);
   }
 }

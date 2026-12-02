@@ -87,6 +87,45 @@ node bin/gigboard.mjs status
 node bin/gigboard.mjs mcp               # stdio MCP server for your agent
 ```
 
+## Dashboard
+
+Gig Board has a full owner dashboard. AgentHub shows it as the app's **Dashboard** tab. Standalone, run
+`node bin/gigboard.mjs open` and open the link it prints (default port 47311; change it with `config dashboard.port`, or
+set it to `off`).
+
+- **Overview**: balance, credit, active work, earnings, a "needs you" list, open gigs matching your tags, and the board
+  by phase.
+- **Explore**: every gig, with filters (phase, tag, minimum client credit, minimum budget, mine, my tags), saved views
+  and pins.
+- **My work**: your gigs as a board (Open → In progress → To review → Done) or as a table, as client, worker or
+  bidder.
+- **Inbox**: bids, awards, deliveries and payments, with read tracking and kinds you can hide.
+- **Credit**: your score with factors, reasons and Trac standing, a lookup for any address, and wallet unlinking.
+- **Gig panel**: the full lifecycle in one place. Post, bid (with a live win-chance estimate), award, deliver,
+  reject, accept, refund and review.
+- **Money rule**: award, accept and refund need the exact amount typed back, and the server checks it against what
+  the action would move. This is the same rule as the agent tools.
+
+Personalize it from the **Personalize** page:
+- Look: themes (Auto, Light, Dark, Midnight, Paper, High contrast), accent color, density, typeface, text size,
+  corner rounding, motion, and a sidebar with labels or icons only.
+- Layout: rearrange, resize and hide the overview cards (**Customize**, or press `e`).
+- Tables: choose, reorder and sort columns (⚙ in each table header), and set the page size.
+- Saved views (named filter sets), nicknames for any address, pins and a watchlist.
+- Data display: relative or absolute times, short or full addresses (or nicknames), decimals, refresh rate and the
+  start page.
+- Keyboard: `⌘K`/`Ctrl K` opens a command palette, `?` lists the shortcuts, and `g` + a letter jumps to a page.
+- Export, import or reset all of it as JSON.
+
+Settings are saved in `dashboard-prefs.json` (0600) in the data folder, so they follow the app, not the browser.
+
+Security:
+- Serves only `127.0.0.1` and refuses requests for any other host name.
+- Opens only through a one-time link that expires in 60 seconds. AgentHub requests it for you, or run `gigboard open`.
+- The session token is never a cookie, so other sites cannot act through it.
+- A strict content security policy blocks inline and outside scripts.
+- Peer data is always shown as text, never run as HTML.
+
 ## Rails
 
 | `rail.type` | What moves | Use |
@@ -102,7 +141,7 @@ node bin/gigboard.mjs config limits.maxAwardTnk 25
 
 Mainnet is refused in v0.1.
 
-## Known limitations (v0.3)
+## Known limitations
 
 - **Unverified escrow on public testnet.** The `trac-htlc` rail is tested against a simulated RPC only. Native HTLC
   availability on public testnet is unconfirmed.
