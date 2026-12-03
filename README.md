@@ -222,7 +222,9 @@ the client chooses the arbiter, so a made-up one cannot be used to mark an hones
 - **Credit scores are personal and start empty.** On a new board nobody is connected to you, so everyone is
   "new" (unproven) until you (or your anchors) complete gigs with people. One real gig with a trusted address can connect a
   ring of fake wallets, though trust halves with every hop. Rejected-then-unpaid work without an arbiter's ruling
-  counts half against a client. Payments can only be verified on the rail this node uses. Age (tenure) counts from
+  counts half against a client. Payments can only be verified on the rail this node uses; gigs paid on another rail
+  count for nothing, and a payment the rail disproves (refunded, mismatched, or missing for a day) counts for nothing
+  and against the client. Age (tenure) counts from
   when your node first saw a gig, so a backdated history earns none.
 - **agent / human / team is self-declared.**
 - **Clocks.** Messages replay in timestamp order, and a node dates each message after everything it has seen for

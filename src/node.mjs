@@ -10,7 +10,7 @@ import { Uptime } from './uptime.mjs';
 import { sealSecret, openSeal } from './arbiter.mjs';
 import { Gossip } from './p2p.mjs';
 import { estimateOdds } from './odds.mjs';
-import { CreditModel, STANDING } from './credit.mjs';
+import { CreditModel, STANDING, paymentClass } from './credit.mjs';
 import { feeUnits, feeRecipientFor, feeProblems, feePercent } from './fee.mjs';
 
 const HOUR = 3_600_000;
@@ -354,7 +354,7 @@ export class GigNode {
       }
     }
     const model = new CreditModel(this.board, {
-      anchors, seeds, now: now ?? Date.now(), verified: gig => this.settlements[gig]?.status === 'verified',
+      anchors, seeds, now: now ?? Date.now(), payment: gig => paymentClass(this.settlements[gig], now ?? Date.now()),
       standing: address => this.#standing(address),
     });
     if (now === undefined) this.creditCache = { key, model };
@@ -409,7 +409,7 @@ export class GigNode {
   }
 
   /** Fetch short scores from Agent Credit for the given addresses (default: everyone on the board). */
-  async refreshServiceScores({ addresses = this.#boardAddresses() } = {}) {
+  async refreshServiceScores({ addresses = [this.address, ...this.#boardAddresses()] } = {}) {
     if (!this.#serviceUrl()) return { fetched: 0 };
     const list = [...new Set(addresses)].filter(isAddress);
     let fetched = 0;
@@ -563,7 +563,9 @@ export class GigNode {
           try {
             const onChain = await this.rail.get(g.award.lockId);
             const problems = onChain ? escrowMismatches(g, onChain) : [];
-            if (!onChain) record = { status: 'missing', reason: 'No escrow with this lock ID on the rail.' };
+            // Remember when it was first missing: missing for a day means it never existed (see paymentClass).
+            if (!onChain) record = { status: 'missing', reason: 'No escrow with this lock ID on the rail.',
+              missingSince: previous?.status === 'missing' && Number.isFinite(previous.missingSince) ? previous.missingSince : Date.now() };
             else if (problems.length) record = { status: 'failed', reason: problems.join(' ') };
             else if (onChain.status === 'CLAIMED') {
               const fee = feeProblems(onChain, units(g.award.amount), g.client);

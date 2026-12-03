@@ -127,3 +127,13 @@ test('provider "builtin" never contacts Agent Credit, and only a local serviceUr
   assert.equal(c.fallback, undefined, 'a non-local URL is ignored, not attempted');
   assert.equal(ac.state.hits, 0);
 });
+
+test('your own score comes from Agent Credit too, even before you are on the board', async t => {
+  const ac = await fakeAgentCredit(t, () => 777);
+  const { client } = await pair(t, { provider: 'auto', serviceUrl: ac.url, serviceData: ac.serviceData });
+  assert.equal(client.board.gigs.size, 0, 'nothing posted yet');
+  await client.refreshServiceScores();
+  const me = await client.me();
+  assert.equal(me.credit.source, 'agent-credit');
+  assert.equal(me.credit.score, 777);
+});

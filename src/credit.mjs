@@ -5,7 +5,9 @@
 //   - Trust starts at anchors: this node's own address plus any addresses the user chose in credit.anchors.
 //   - It flows along completed gigs ("I paid you" or "you paid me"), halving at every hop, up to 4 hops.
 //   - A gig counts fully only when its payment was verified on the settlement rail (claimed by the worker,
-//     for the gig, for the awarded amount). Unverified completions count a little.
+//     for the gig, for the awarded amount). Unverified completions count a little. A payment proven false on chain
+//     (escrow refunded, mismatched, or missing for a day) counts for nothing and against the client, and a gig paid
+//     on a practice rail (test coins, no real money) counts for nothing: both would otherwise be free to fake.
 //   - An address with no trusted counterparty is capped at 549 ("new"), however good its record looks.
 //   - Chain standing, read from the Trac network: an address Trac has whitelisted (directly or through a wallet it
 //     proved it controls) gets a bonus, is not capped, and passes on half trust like an anchor, because Trac's
@@ -18,6 +20,27 @@ const HOP = 0.5;              // share of trust kept per hop
 const MAX_HOPS = 4;
 const BASE_WEIGHT = 0.1;      // how much a gig counts when the counterparty is not trusted at all
 const UNVERIFIED = 0.3;       // weight of a completed gig whose payment is not verified on chain
+const HOUR = 3_600_000;
+// How much a completed gig counts, by what the chain says about its payment (see paymentClass).
+const PAYMENT_WEIGHT = Object.freeze({ verified: 1, unverified: UNVERIFIED, disproved: 0, practice: 0 });
+// An escrow that is still missing this long after the first check never existed: an RPC that is behind catches up
+// in minutes, not a day.
+export const MISSING_DISPROVED_MS = 24 * HOUR;
+
+/**
+ * What a settlement record (from either app's payment check) says about a completed gig's payment:
+ * "verified", "disproved" (refunded, mismatched, or missing for MISSING_DISPROVED_MS), "practice" (paid on a rail
+ * this node does not treat as real money) or "unverified" (not checked yet, pending, error, or paid without the fee).
+ */
+export function paymentClass(record, now = Date.now()) {
+  switch (record?.status) {
+    case 'verified': return 'verified';
+    case 'failed': return 'disproved';
+    case 'missing': return Number.isFinite(record.missingSince) && now - record.missingSince >= MISSING_DISPROVED_MS ? 'disproved' : 'unverified';
+    case 'other-rail': case 'unverifiable': return 'practice';
+    default: return 'unverified';
+  }
+}
 const REJECTED_UNPAID = 0.5;  // a refused delivery is disputed, so it counts half against the client
 const HALF_LIFE_DAYS = 365;
 const VOLUME_FULL_TNK = 100;
@@ -34,13 +57,14 @@ export const tierOf = score => TIERS.find(([min]) => score >= min)[1];
 /**
  * @param board     Board instance
  * @param options.anchors   addresses trusted by default (this node's own address and credit.anchors)
- * @param options.verified  gigId -> true when the payment was verified on the rail
+ * @param options.verified  gigId -> true when the payment was verified on the rail (used when `payment` is not given)
+ * @param options.payment   gigId -> "verified" | "unverified" | "disproved" | "practice" (see paymentClass)
  * @param options.now       time to evaluate missed deadlines and recency at
  * @param options.seeds     address -> starting trust (0..1) for addresses vetted elsewhere (Trac whitelist)
  * @param options.standing  address -> { whitelisted, validator, stakedTnk, via } or null when unknown
  */
 export class CreditModel {
-  constructor(board, { anchors = [], verified = () => false, now = Date.now(), seeds = new Map(), standing = () => null } = {}) {
+  constructor(board, { anchors = [], verified = () => false, payment, now = Date.now(), seeds = new Map(), standing = () => null } = {}) {
     this.now = now;
     this.anchors = [...new Set(anchors)];
     this.seeds = seeds;
@@ -52,10 +76,14 @@ export class CreditModel {
     for (const o of this.outcomes) {
       o.recency = 0.5 ** (Math.max(0, now - o.at) / DAY / HALF_LIFE_DAYS);
       if (o.kind === 'completed') {
-        o.verified = verified(o.gig) === true;
-        const settled = (o.verified ? 1 : UNVERIFIED) * o.recency;
-        this.#vouch(o.client, o.worker, settled * ratingFactor(o.workerRating));
-        this.#vouch(o.worker, o.client, settled * ratingFactor(o.clientRating));
+        const kind = payment ? payment(o.gig) : (verified(o.gig) === true ? 'verified' : 'unverified');
+        o.payment = Object.hasOwn(PAYMENT_WEIGHT, kind) ? kind : 'unverified';
+        o.verified = o.payment === 'verified';
+        const settled = PAYMENT_WEIGHT[o.payment] * o.recency;
+        if (settled > 0) {
+          this.#vouch(o.client, o.worker, settled * ratingFactor(o.workerRating));
+          this.#vouch(o.worker, o.client, settled * ratingFactor(o.clientRating));
+        }
       }
       for (const who of [o.client, o.worker]) {
         if (!this.byAddress.has(who)) this.byAddress.set(who, []);
@@ -95,12 +123,18 @@ export class CreditModel {
     const trust = this.#trustWithout(address);
     const mine = this.byAddress.get(address) ?? [];
     let goods = 0, bads = 0, ratedWeight = 0, ratingSum = 0, volume = 0, firstCompleted = null;
-    const counts = { completed: 0, verified: 0, missed: 0, unpaid: 0, conflicting: 0, disputesLost: 0, counterparties: 0, trustedCounterparties: 0 };
+    const counts = { completed: 0, verified: 0, missed: 0, unpaid: 0, conflicting: 0, disputesLost: 0, disproved: 0, practice: 0, counterparties: 0, trustedCounterparties: 0 };
     const counterparties = new Set();
     for (const o of mine) {
       const asWorker = o.worker === address;
       const other = asWorker ? o.client : o.worker;
-      if (o.kind === 'completed') {
+      if (o.kind === 'completed' && o.payment === 'practice') {
+        counts.practice++;
+      } else if (o.kind === 'completed' && o.payment === 'disproved') {
+        // The record says "paid" but the chain says otherwise. Nothing earned; the client signed the award.
+        counts.disproved++;
+        if (!asWorker) bads += o.recency;
+      } else if (o.kind === 'completed') {
         counts.completed++;
         if (o.verified) counts.verified++;
         counterparties.add(other);
@@ -186,11 +220,13 @@ const round = x => Math.round(x * 1000) / 1000;
 
 function reasons(c, f, capped, isAnchor) {
   const out = [];
-  if (!c.completed && !c.missed && !c.unpaid && !c.conflicting && !c.disputesLost) out.push('No finished gigs yet, so this is the starting score for a new address.');
+  if (!c.completed && !c.missed && !c.unpaid && !c.conflicting && !c.disputesLost && !c.disproved) out.push('No finished gigs yet, so this is the starting score for a new address.');
   if (c.completed) {
     out.push(`${c.completed} completed gig${c.completed === 1 ? '' : 's'}, ${c.verified} with payment verified on chain.`);
     if (c.verified < c.completed) out.push('Unverified completions count only a little: the payment could not be confirmed on this node\'s rail.');
   }
+  if (c.disproved) out.push(`${c.disproved} gig${c.disproved === 1 ? '' : 's'} marked paid, but the chain shows no such payment (escrow refunded, different, or missing): counted for nothing, and against the client.`);
+  if (c.practice) out.push(`${c.practice} practice gig${c.practice === 1 ? '' : 's'} paid with test coins on another rail: not counted, since no real money moved.`);
   if (c.missed) out.push(`Missed ${c.missed} delivery deadline${c.missed === 1 ? '' : 's'} as a worker (nothing delivered on time).`);
   if (c.unpaid) out.push(`Left delivered work unpaid on ${c.unpaid} gig${c.unpaid === 1 ? '' : 's'} as a client.`);
   if (c.conflicting) out.push(`Hired with conflicting payments on ${c.conflicting} gig${c.conflicting === 1 ? '' : 's'} as a client.`);

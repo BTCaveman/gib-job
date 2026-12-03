@@ -9,7 +9,7 @@ import { MockRail } from '../src/rails/mock.mjs';
 import { Board, units } from '../src/board.mjs';
 import { signMessage } from '../src/protocol.mjs';
 import { FEE_RECIPIENTS, feeUnits, feeRecipientFor, feeProblems } from '../src/fee.mjs';
-import { CreditModel } from '../src/credit.mjs';
+import { CreditModel, paymentClass } from '../src/credit.mjs';
 import { DEFAULTS, newWallet, tempDir } from './helpers.mjs';
 
 const FEE_ADDRESS = FEE_RECIPIENTS.testtrac;
@@ -178,4 +178,57 @@ test('Board alone: replay is the same whatever order the messages arrive in', as
     for (const m of sequence) b.add(m);
     assert.equal(b.gigs.get(gig.id).state, 'withdrawn');
   }
+});
+
+test('a gig paid on another rail counts for nothing; a payment the rail disproves counts against the client', async t => {
+  const s = await setup(t);
+  await s.client.award({ gig: s.gig, bid: s.bid });
+  s.sync();
+  s.worker.deliver({ gig: s.gig, summary: 'done' });
+  s.sync();
+  await s.client.accept({ gig: s.gig });
+  s.sync();
+  const node = s.worker;
+  const score = () => new CreditModel(node.board, { payment: gig => paymentClass(node.settlements[gig]) });
+  const asIs = (await node.credit({ address: s.wallets.worker.address })).counts;
+  assert.equal(asIs.completed, 1);
+  // Seen as practice (paid on a rail this node does not use): nothing earned.
+  node.settlements[s.gig] = { status: 'other-rail', checkedAt: Date.now() };
+  let w = score().score(s.wallets.worker.address);
+  assert.deepEqual([w.counts.completed, w.counts.practice, w.score], [0, 1, 265]);
+  // The escrow was refunded after the "accept": the worker earns nothing and the client loses points.
+  node.settlements[s.gig] = { status: 'failed', checkedAt: Date.now() };
+  w = score().score(s.wallets.worker.address);
+  assert.deepEqual([w.counts.completed, w.counts.disproved, w.score], [0, 1, 265]);
+  const c = score().score(s.wallets.client.address);
+  assert.equal(c.counts.disproved, 1);
+  assert.ok(c.score < 265);
+  // Missing: unverified for a day (the RPC may be behind), then disproved.
+  assert.equal(paymentClass({ status: 'missing', missingSince: Date.now() - HOUR }), 'unverified');
+  assert.equal(paymentClass({ status: 'missing', missingSince: Date.now() - 25 * HOUR }), 'disproved');
+  assert.equal(paymentClass({ status: 'missing' }), 'unverified', 'an old record without a first-missing time is not held against anyone');
+});
+
+test('a recheck of a missing escrow keeps the time it was first found missing', async t => {
+  const s = await setup(t);
+  await s.client.award({ gig: s.gig, bid: s.bid });
+  s.sync();
+  s.worker.deliver({ gig: s.gig, summary: 'done' });
+  s.sync();
+  await s.client.accept({ gig: s.gig });
+  s.sync();
+  const node = s.worker;
+  const ledger = s.ledger();
+  ledger.escrows = {}; // the escrow is gone from the rail
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(node.rail.ledgerFile, JSON.stringify(ledger));
+  delete node.settlements[s.gig];
+  await node.verifySettlements();
+  const first = node.settlements[s.gig];
+  assert.equal(first.status, 'missing');
+  assert.ok(Number.isFinite(first.missingSince));
+  node.settlements[s.gig] = { ...first, missingSince: first.missingSince - 25 * HOUR, checkedAt: 0 };
+  await node.verifySettlements();
+  assert.equal(node.settlements[s.gig].missingSince, first.missingSince - 25 * HOUR);
+  assert.equal((await node.credit({ address: s.wallets.worker.address })).counts.disproved, 1);
 });

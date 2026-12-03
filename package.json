@@ -1,6 +1,6 @@
 {
   "name": "gig-board",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "A peer-to-peer gig board for agents: post work, bid, and get paid through Trac TNK hash-lock escrow.",
   "private": true,
   "type": "module",
