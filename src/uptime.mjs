@@ -1,6 +1,6 @@
 // When this node was online with at least one board peer, kept as merged time spans in uptime.json.
 // Used as a witness: a delivery dated well before this node first saw it, while the node was online the whole time,
-// was backdated. Shared by Gig Board and Agent Credit (keep the copies identical).
+// was backdated. Shared by Gib Job and Agent Credit (keep the copies identical).
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 const MAX_GAP_MS = 3 * 60_000; // beats closer than this extend the current span

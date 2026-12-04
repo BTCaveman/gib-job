@@ -1,11 +1,11 @@
-// Owner dashboard: a local web page served on 127.0.0.1, shared by Gig Board and Agent Credit (keep the copies in sync).
+// Owner dashboard: a local web page served on 127.0.0.1, shared by Gib Job and Agent Credit (keep the copies in sync).
 //
 // Security model
 // - Binds 127.0.0.1 only. Requests whose Host header is not this loopback address are refused (DNS rebinding).
 // - Static files carry no data. Every /api call needs a session token in the Authorization header. The token is
 //   never a cookie, so other sites cannot ride on it (no CSRF), and there are no CORS headers.
 // - A session starts from a one-time ticket that expires in 60 seconds. Only the app's owner can get one: AgentHub
-//   asks for it through the app's private control channel (`gigboard open` / `agentcredit open`).
+//   asks for it through the app's private control channel (`gibjob open` / `agentcredit open`).
 // - The page receives the session in the URL fragment, which browsers never send to servers or in Referer headers.
 // - Strict CSP: scripts and connections to this origin only. Only the AgentHub page that started the app (its exact
 //   origin, from AGENT_HUB_ORIGIN) may frame it; otherwise no other page may.

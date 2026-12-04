@@ -1,4 +1,4 @@
-// Gig Board using the separate Agent Credit app, with fallback to the built-in score.
+// Gib Job using the separate Agent Credit app, with fallback to the built-in score.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -71,7 +71,7 @@ test('with Agent Credit running, scores come from it (seen from you), and gates 
   const c = await client.credit({ address: worker.address });
   assert.equal(c.source, 'agent-credit');
   assert.equal(c.score, 910);
-  assert.deepEqual([...ac.state.viewers], [client.address], 'Gig Board asks from its own point of view');
+  assert.deepEqual([...ac.state.viewers], [client.address], 'Gib Job asks from its own point of view');
   const gig = client.post({ title: 'x', brief: 'y', budget: '2' });
   sync();
   const { bid } = worker.bid({ gig: gig.id, price: '2', etaHours: 1 });
@@ -84,7 +84,7 @@ test('with Agent Credit running, scores come from it (seen from you), and gates 
   assert.equal((await client.me()).creditService.ok, true);
 });
 
-test('when Agent Credit is down or answers wrongly, Gig Board falls back to its built-in score', async t => {
+test('when Agent Credit is down or answers wrongly, Gib Job falls back to its built-in score', async t => {
   const ac = await fakeAgentCredit(t, () => 910);
   const { client, worker } = await pair(t, { provider: 'auto', serviceUrl: ac.url, serviceData: ac.serviceData });
   for (const mode of ['down', 'impostor', 'wrong-key']) {

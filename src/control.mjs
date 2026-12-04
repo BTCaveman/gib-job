@@ -68,7 +68,7 @@ export function readControl(data) {
 
 export async function callControl(data, method, params = {}, { timeoutMs = 240_000 } = {}) {
   const control = readControl(data);
-  if (!control) throw new Error('Gig Board is not running. Start it from AgentHub or run: gigboard start');
+  if (!control) throw new Error('Gib Job is not running. Start it from AgentHub or run: gibjob start');
   let response;
   try {
     response = await fetch(`http://127.0.0.1:${control.port}/`, {
@@ -77,8 +77,8 @@ export async function callControl(data, method, params = {}, { timeoutMs = 240_0
       body: JSON.stringify({ method, params }),
     });
   } catch (error) {
-    if (error.name === 'TimeoutError') throw new Error(`Gig Board did not answer ${method} in time; it may still be working. Check gig_inbox.`);
-    throw new Error(`Gig Board is not reachable (${error.cause?.code ?? error.message}). Start it from AgentHub or run: gigboard start`);
+    if (error.name === 'TimeoutError') throw new Error(`Gib Job did not answer ${method} in time; it may still be working. Check gig_inbox.`);
+    throw new Error(`Gib Job is not reachable (${error.cause?.code ?? error.message}). Start it from AgentHub or run: gibjob start`);
   }
   const json = await response.json();
   if (!response.ok) throw new Error(json.error ?? `Control error ${response.status}`);

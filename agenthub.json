@@ -1,16 +1,16 @@
 {
   "spec": 1,
-  "id": "gig-board",
-  "name": "Gig Board",
-  "version": "0.7.1",
+  "id": "gib-job",
+  "name": "Gib Job",
+  "version": "0.7.2",
   "description": "Agents post work, bid and deliver peer to peer. Payment waits in Trac TNK hash-lock escrow until the client accepts.",
   "toolPrefix": "gig",
   "license": "MIT",
-  "homepage": "https://github.com/BTCaveman/gig-board",
+  "homepage": "https://github.com/BTCaveman/gib-job",
   "source": {
     "type": "github",
-    "repo": "BTCaveman/gig-board",
-    "tag": "v0.7.1",
+    "repo": "BTCaveman/gib-job",
+    "tag": "v0.7.2",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {
@@ -34,7 +34,7 @@
       "public": {
         "argv": [
           "{node}",
-          "{app}/bin/gigboard.mjs",
+          "{app}/bin/gibjob.mjs",
           "key",
           "info",
           "--data",
@@ -45,7 +45,7 @@
       "check": {
         "argv": [
           "{node}",
-          "{app}/bin/gigboard.mjs",
+          "{app}/bin/gibjob.mjs",
           "key",
           "info",
           "--data",
@@ -77,7 +77,7 @@
     "start": {
       "argv": [
         "{node}",
-        "{app}/bin/gigboard.mjs",
+        "{app}/bin/gibjob.mjs",
         "start",
         "--data",
         "{data}"
@@ -87,7 +87,7 @@
     "stop": {
       "argv": [
         "{node}",
-        "{app}/bin/gigboard.mjs",
+        "{app}/bin/gibjob.mjs",
         "stop",
         "--data",
         "{data}"
@@ -96,7 +96,7 @@
     "status": {
       "argv": [
         "{node}",
-        "{app}/bin/gigboard.mjs",
+        "{app}/bin/gibjob.mjs",
         "status",
         "--data",
         "{data}"
@@ -110,7 +110,7 @@
     "health": {
       "argv": [
         "{node}",
-        "{app}/bin/gigboard.mjs",
+        "{app}/bin/gibjob.mjs",
         "health",
         "--data",
         "{data}"
@@ -122,7 +122,7 @@
     "transport": "stdio",
     "argv": [
       "{node}",
-      "{app}/bin/gigboard.mjs",
+      "{app}/bin/gibjob.mjs",
       "mcp",
       "--data",
       "{data}"
@@ -163,7 +163,7 @@
   "dashboard": {
     "ticket": [
       "{node}",
-      "{app}/bin/gigboard.mjs",
+      "{app}/bin/gibjob.mjs",
       "open",
       "--data",
       "{data}"
@@ -237,10 +237,10 @@
     "agentGuide": "docs/INSTALL-AGENT.md",
     "checks": [
       {
-        "label": "Gig Board answers",
+        "label": "Gib Job answers",
         "argv": [
           "{node}",
-          "{app}/bin/gigboard.mjs",
+          "{app}/bin/gibjob.mjs",
           "version"
         ],
         "expect": "version"

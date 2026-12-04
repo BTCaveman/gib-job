@@ -367,7 +367,7 @@ export class GigNode {
     const c = this.config.credit ?? DEFAULTS.credit;
     if (c.provider === 'builtin') return null;
     const url = c.serviceUrl ?? DEFAULTS.credit.serviceUrl;
-    // Local only: the score service runs on this machine, and Gig Board's permissions allow only localhost.
+    // Local only: the score service runs on this machine, and Gib Job's permissions allow only localhost.
     return typeof url === 'string' && /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?\/?$/.test(url) ? url.replace(/\/+$/, '') : null;
   }
 
@@ -524,7 +524,7 @@ export class GigNode {
     return { fetched };
   }
 
-  /** Publish a proven link to another wallet you control (proof made by `gigboard link`). */
+  /** Publish a proven link to another wallet you control (proof made by `gibjob link`). */
   link({ address, proof }) {
     if (!isAddress(address)) throw new Error('Pass the Trac address of the wallet to link.');
     if (this.board.links.has(address)) throw new Error(this.board.links.get(address) === this.address ? 'That wallet is already linked to you.' : 'That wallet is already linked to another board address.');
@@ -717,7 +717,7 @@ export class GigNode {
       refundEpoch: refundEpoch.toString(), currentEpoch: epoch.toString(),
       deliverBy: new Date(workUntil).toISOString(), refundableAfter: new Date(releaseBy).toISOString(),
       explain: `Locks ${tnk(units(b.price) + fee.units)} TNK in escrow: ${b.price} TNK for ${short(b.worker)} plus the ` +
-        `${feePercent()} Gig Board fee (${tnk(fee.units)} TNK)` +
+        `${feePercent()} Gib Job fee (${tnk(fee.units)} TNK)` +
         (this.rail.name === 'trac-htlc' ? `, and the Trac network charges ${NETWORK_FEE_TNK} TNK to send the lock. ` : '. ') +
         `The worker and the fee are paid only when you accept. ` +
         `If you never accept, you get all of it back after about ${new Date(releaseBy).toISOString()} (epoch ${refundEpoch}).` +
@@ -725,7 +725,7 @@ export class GigNode {
     };
   }
 
-  // The platform fee for a price: 0.25% on top, paid to Gig Board's address for this wallet's network.
+  // The platform fee for a price: 0.25% on top, paid to Gib Job's address for this wallet's network.
   #fee(price) {
     const recipient = feeRecipientFor(this.address);
     return { units: recipient ? feeUnits(units(price)) : 0n, recipient };

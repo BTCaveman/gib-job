@@ -1,4 +1,4 @@
-/* Gig Board: a friendly marketplace. Rounded type, bold indigo, amber prices, roomy cards. */
+/* Gib Job: a friendly marketplace. Rounded type, bold indigo, amber prices, roomy cards. */
 :root[data-app="gig"] {
   --font-ui: ui-rounded, "SF Pro Rounded", "Nunito", "Segoe UI", system-ui, -apple-system, sans-serif;
   --price: #b45309; --price-soft: #fef3c7;

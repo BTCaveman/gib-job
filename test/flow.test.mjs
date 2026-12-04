@@ -108,7 +108,7 @@ test('rules: no self-bid, only client awards, award needs funds, limit enforced,
   client.config = { ...client.config, reviewWindowHours: 0 };
   client.board.gigs.get(gig.id).deliverBy = Date.now();
   const quote = await client.awardQuote({ gig: gig.id, bid });
-  assert.match(quote.explain, /Locks 2.005 TNK in escrow: 2 TNK for .* plus the 0.25% Gig Board fee \(0.005 TNK\)/);
+  assert.match(quote.explain, /Locks 2.005 TNK in escrow: 2 TNK for .* plus the 0.25% Gib Job fee \(0.005 TNK\)/);
   assert.equal(quote.feeTnk, '0.005');
   assert.equal(quote.totalTnk, '2.005');
   await client.award({ gig: gig.id, bid });

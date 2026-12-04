@@ -1,4 +1,4 @@
-// Shared dashboard core for Gig Board and Agent Credit. Keep both copies in sync.
+// Shared dashboard core for Gib Job and Agent Credit. Keep both copies in sync.
 // Peer data is untrusted: everything is rendered with textContent or element properties, never as HTML.
 
 // ---------- DOM ----------

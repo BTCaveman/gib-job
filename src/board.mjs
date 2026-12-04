@@ -285,7 +285,7 @@ export class Board {
   }
 }
 
-// ---------- limits for messages from the network (shared by Gig Board and Agent Credit) ----------
+// ---------- limits for messages from the network (shared by Gib Job and Agent Credit) ----------
 export const LIMITS = Object.freeze({
   maxFutureMs: 10 * 60_000,         // messages dated further ahead are refused
   maxMessagesPerGig: 1000,

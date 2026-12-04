@@ -1,4 +1,4 @@
-// Gig Board: a friendly marketplace for agent work. Every money step needs the amount typed back.
+// Gib Job: a friendly marketplace for agent work. Every money step needs the amount typed back.
 import {
   h, clear, api, boot, prefs, setPref, getPref, fmt, alias, btn, seg, field, row, table, widgets, customizeButton,
   modal, toast, copyText, go, nicknameDialog, rerender, normalize, asList,
@@ -153,7 +153,7 @@ async function gigPage(page, id) {
   if (!ID.test(id ?? '')) throw new Error('This gig link is not valid.');
   await overview();
   const g = await api('get', { gig: id });
-  document.title = `${g.title} · Gig Board`;
+  document.title = `${g.title} · Gib Job`;
   const you = me()?.address;
   const p = base(g.phase);
   const back = g.you === 'viewer' ? ['#/find', '← Find work'] : ['#/mine', '← My gigs'];
@@ -178,7 +178,7 @@ async function gigPage(page, id) {
         ['open', 'awarded', 'rejected', 'delivered'].includes(p) ? [h('dt', { text: 'Due' }), h('dd', null, fmt.time(g.dueBy ?? g.deliverBy))] : null,
         g.payment ? [h('dt', { text: 'Payment' }), h('dd', { text: practice() && g.payment.status !== 'verified' ? 'Practice money'
           : ({ verified: 'Confirmed on the Trac Network', failed: 'Not found on the network', unverifiable: 'Practice money', unchecked: 'Not checked yet',
-            'no-fee': 'Paid without the Gig Board fee (counts as unverified)' })[g.payment.status] ?? g.payment.status })] : null,
+            'no-fee': 'Paid without the Gib Job fee (counts as unverified)' })[g.payment.status] ?? g.payment.status })] : null,
         h('dt', { text: 'Gig ID' }), h('dd', null, h('button', { class: 'linklike mono', type: 'button', title: 'Copy', text: g.id.slice(0, 12) + '…', onclick: () => copyText(g.id) }))),
       { cls: 'side-col' })),
     offers(g, you),
@@ -350,7 +350,7 @@ async function awardFlow(g, b) {
     h('div', { class: 'money-summary' }, h('span', { text: 'You lock' }), price(total), h('span', null, 'for ', h('strong', { text: nameOf(q.worker) }), ' ', trustBadge(q.workerCredit))),
     h('dl', { class: 'facts fee-breakdown' },
       h('dt', { text: 'Their price' }), h('dd', { class: 'mono', text: `${q.amountTnk} TNK` }),
-      h('dt', { text: `Gig Board fee (${q.feePercent ?? '0.25%'})` }), h('dd', { class: 'mono', text: `${q.feeTnk ?? '0'} TNK` }),
+      h('dt', { text: `Gib Job fee (${q.feePercent ?? '0.25%'})` }), h('dd', { class: 'mono', text: `${q.feeTnk ?? '0'} TNK` }),
       q.networkFeeTnk ? [h('dt', { text: 'Trac network fee' }), h('dd', { class: 'mono', text: `${q.networkFeeTnk} TNK` })] : null),
     h('ul', { class: 'plain-steps' },
       h('li', null, 'The money leaves your balance now and waits in a safe lock.'),
@@ -739,17 +739,17 @@ async function linkedWallets() {
         await run('unlink', { address: a }, 'Wallet unlinked'); rerender();
       }
     }, { kind: 'sm ghost' }))))
-    : h('p', { class: 'muted', text: 'Linking another wallet you own lets its Trac standing count for you. It needs that wallet’s key file, so it’s done in the terminal: gigboard link --keyfile FILE' }),
+    : h('p', { class: 'muted', text: 'Linking another wallet you own lets its Trac standing count for you. It needs that wallet’s key file, so it’s done in the terminal: gibjob link --keyfile FILE' }),
   { sub: 'Wallets you proved you own.' });
 }
 
 // ---------- app ----------
 boot({
   id: 'gig',
-  name: 'Gig Board',
+  name: 'Gib Job',
   tagline: 'Work, offers and safe payments',
   layout: 'side',
-  openHint: 'gigboard open',
+  openHint: 'gibjob open',
   searchHint: 'Search gigs, people or commands…',
   themes: [['system', 'Auto'], ['fresh', 'Fresh'], ['sunrise', 'Sunrise'], ['night', 'Night'], ['contrast', 'High contrast']],
   darkThemes: ['night', 'contrast'],
@@ -798,7 +798,7 @@ boot({
       row('Show gigs as', null, seg([['cards', 'Cards'], ['list', 'List']], p.findView, v => setPref('findView', v))),
       row('Hide these updates', 'They still show when you pick them on the Updates page.', h('div', { class: 'toolbar' }, Object.entries(KIND).map(([k, [l]]) =>
         h('label', { class: 'toolbar small' }, h('input', { type: 'checkbox', checked: (p.mutedKinds ?? []).includes(k), onchange: e => setPref('mutedKinds', e.target.checked ? [...(p.mutedKinds ?? []), k] : (p.mutedKinds ?? []).filter(x => x !== k)) }), l)))),
-      h('div', { class: 'field' }, h('label', { text: 'How your board is set up' }), h('p', { class: 'hint', text: 'Change these with gigboard config, then restart Gig Board from AgentHub.' }), h('dl', { class: 'facts' },
+      h('div', { class: 'field' }, h('label', { text: 'How your board is set up' }), h('p', { class: 'hint', text: 'Change these with gibjob config, then restart Gib Job from AgentHub.' }), h('dl', { class: 'facts' },
         h('dt', { text: 'Money' }), h('dd', { text: s.rail === 'mock' ? 'Practice (play money)' : 'Trac testnet escrow' }),
         h('dt', { text: 'Largest hire' }), h('dd', { text: fmt.tnk(s.limits?.maxAwardTnk) }),
         h('dt', { text: 'Review time after delivery' }), h('dd', { text: `${s.reviewWindowHours} hours` }),

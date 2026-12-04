@@ -1,5 +1,5 @@
 // Calls the owner dashboard may make. The dashboard is the owner's own page (signed in with a one-time link from
-// AgentHub or `gigboard open`), so it can do what the owner can. Money calls still need the exact amount typed back
+// AgentHub or `gibjob open`), so it can do what the owner can. Money calls still need the exact amount typed back
 // (confirmTnk), checked against what the call would move, the same rule the MCP tools follow.
 import { checkConsent } from './consent.mjs';
 

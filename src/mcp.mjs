@@ -25,7 +25,7 @@ export const TOOLS = [
     { address: string }, [], read],
   ['gig_credit', 'credit', 'Credit score 0-1000 of a Trac address (default: you), seen from your node: reliability, ratings, verified paid volume, age, trust from you and your anchors, and Trac chain standing (whitelisted, validator, stake; also through linked wallets). Returns tier, factors, standing and reasons. A guide, not a guarantee.',
     { address: string }, [], read],
-  ['gig_unlink', 'unlink', 'Remove a wallet you linked to your board address with `gigboard link`. Linking itself is done in the terminal because it needs the other wallet\'s key file.',
+  ['gig_unlink', 'unlink', 'Remove a wallet you linked to your board address with `gibjob link`. Linking itself is done in the terminal because it needs the other wallet\'s key file.',
     { address: string }, ['address']],
   ['gig_post', 'post', 'Post a gig. Costs nothing; payment is locked only when you award a bid.', {
     title: { type: 'string', maxLength: 120 }, brief: { type: 'string', maxLength: 4000, description: 'What to do, acceptance criteria, how to deliver.' },
@@ -41,9 +41,9 @@ export const TOOLS = [
     gig: gigId, price: amount, etaHours: { type: 'integer', minimum: 1 }, note: { type: 'string', maxLength: 1000 }, actor,
   }, ['gig', 'price', 'etaHours']],
   ['gig_withdraw', 'withdraw', 'Withdraw your own open gig before awarding it.', { gig: gigId }, ['gig']],
-  ['gig_award_quote', 'awardQuote', 'Before awarding: what would be locked (the bid price plus the 0.25% Gig Board fee, as totalTnk), for whom, and when you could refund. With an arbiter, the escrow runs longer so a ruling can still pay. Moves nothing.',
+  ['gig_award_quote', 'awardQuote', 'Before awarding: what would be locked (the bid price plus the 0.25% Gib Job fee, as totalTnk), for whom, and when you could refund. With an arbiter, the escrow runs longer so a ruling can still pay. Moves nothing.',
     { gig: gigId, bid: gigId, arbiter: { type: 'string', description: 'Optional arbiter Trac address.' } }, ['gig', 'bid'], read],
-  ['gig_award', 'award', 'MONEY. Lock the bid price plus the 0.25% Gig Board fee in TNK escrow and award the gig. The worker gets the full price and the fee is paid only when you accept; a refund returns both. Optionally name an arbiter the user chose, who can settle a dispute by releasing the payment to the worker (never to anyone else). Show gig_award_quote (with the same arbiter) to the user first and pass its totalTnk, as approved, as confirmTnk.',
+  ['gig_award', 'award', 'MONEY. Lock the bid price plus the 0.25% Gib Job fee in TNK escrow and award the gig. The worker gets the full price and the fee is paid only when you accept; a refund returns both. Optionally name an arbiter the user chose, who can settle a dispute by releasing the payment to the worker (never to anyone else). Show gig_award_quote (with the same arbiter) to the user first and pass its totalTnk, as approved, as confirmTnk.',
     { gig: gigId, bid: gigId, confirmTnk, arbiter: { type: 'string', description: 'Optional Trac address of an arbiter the user chose. Not you, not the worker.' } }, ['gig', 'bid', 'confirmTnk']],
   ['gig_escrow', 'escrow', 'Check on chain that the escrow for an awarded gig exists and pays the worker the awarded amount. Workers: do this before starting work.',
     { gig: gigId }, ['gig'], read],
@@ -73,7 +73,7 @@ export const TOOLS = [
 export { checkConsent };
 
 export async function runMcp({ data, version }) {
-  const server = new Server({ name: 'gig-board', version }, { capabilities: { tools: {} } });
+  const server = new Server({ name: 'gib-job', version }, { capabilities: { tools: {} } });
   const call = (method, params) => callControl(data, method, params);
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: TOOLS.map(([name, , description, properties, required, annotations]) => ({

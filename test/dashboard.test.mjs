@@ -1,4 +1,4 @@
-// Owner dashboard server: sign-in, session, host and CSP rules. Shared by Gig Board and Agent Credit (keep in sync).
+// Owner dashboard server: sign-in, session, host and CSP rules. Shared by Gib Job and Agent Credit (keep in sync).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';

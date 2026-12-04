@@ -1,4 +1,4 @@
-// Gig Board wire protocol: signed, content-addressed messages.
+// Gib Job wire protocol: signed, content-addressed messages.
 // Every message is signed by the author's Trac wallet (ed25519). The author's Trac
 // address is their identity on the board, so reputation follows the address that gets paid.
 import { createHash, createPublicKey, verify as edVerify } from 'node:crypto';
@@ -64,7 +64,7 @@ function publicKeyFromAddress(address) {
 
 const linkProofBytes = (primary, linked) => Buffer.from(`${PROTOCOL}/link\n${primary}\n${linked}`);
 
-/** Signed by the linked wallet: proves its owner agrees to be linked to `primary` (the Gig Board address). */
+/** Signed by the linked wallet: proves its owner agrees to be linked to `primary` (the Gib Job address). */
 export function signLinkProof(linkedWallet, primary) {
   address(primary, 'primary');
   return Buffer.from(linkedWallet.sign(linkProofBytes(primary, linkedWallet.address))).toString('hex');

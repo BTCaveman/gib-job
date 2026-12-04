@@ -13,7 +13,7 @@ export async function loadWallet(data, { file = walletFile(data) } = {}) {
   try {
     return await importFromFile(file, password(), walletConfig.addressPrefix);
   } catch {
-    throw new Error('Could not open the Gig Board wallet. Check the keypair file and GIGBOARD_WALLET_PASSWORD.');
+    throw new Error('Could not open the Gib Job wallet. Check the keypair file and GIGBOARD_WALLET_PASSWORD.');
   }
 }
 

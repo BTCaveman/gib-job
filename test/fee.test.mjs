@@ -45,7 +45,7 @@ test('fee math: 0.25% rounded down, never zero, recipient by network', () => {
   assert.equal(feeRecipientFor('trac1qqqq'), null, 'no mainnet recipient yet');
 });
 
-test('award locks price plus fee; on accept the worker gets the full price and the fee goes to Gig Board', async t => {
+test('award locks price plus fee; on accept the worker gets the full price and the fee goes to Gib Job', async t => {
   const s = await setup(t);
   const quote = await s.client.awardQuote({ gig: s.gig, bid: s.bid });
   assert.deepEqual([quote.amountTnk, quote.feeTnk, quote.totalTnk, quote.feeRecipient], ['2', '0.005', '2.005', FEE_ADDRESS]);
@@ -88,9 +88,9 @@ test('a refund returns the price and the fee', async t => {
 test('an escrow without the fee is flagged: warning for the worker, "no-fee" (unverified) after payment', async t => {
   const s = await setup(t);
   const escrow = { additionalFeeAmount: '0', additionalFeeRecipientAddress: null };
-  assert.match(feeProblems(escrow, units('2'), s.wallets.client.address)[0], /No 0.25% Gig Board fee/);
+  assert.match(feeProblems(escrow, units('2'), s.wallets.client.address)[0], /No 0.25% Gib Job fee/);
   assert.match(feeProblems({ additionalFeeAmount: units('0.005').toString(), additionalFeeRecipientAddress: s.wallets.worker.address },
-    units('2'), s.wallets.client.address)[0], /not Gig Board's/);
+    units('2'), s.wallets.client.address)[0], /not Gib Job's/);
   assert.match(feeProblems({ additionalFeeAmount: '1', additionalFeeRecipientAddress: FEE_ADDRESS }, units('2'), s.wallets.client.address)[0], /below/);
 
   // A modified client that locks without the fee.
@@ -101,7 +101,7 @@ test('an escrow without the fee is flagged: warning for the worker, "no-fee" (un
   s.sync();
   const check = await s.worker.escrow({ gig: s.gig });
   assert.equal(check.ok, true, 'payment still works');
-  assert.ok(check.warnings.some(w => /No 0.25% Gig Board fee/.test(w)));
+  assert.ok(check.warnings.some(w => /No 0.25% Gib Job fee/.test(w)));
   s.worker.deliver({ gig: s.gig, summary: 'done' });
   s.sync();
   await s.client.accept({ gig: s.gig });

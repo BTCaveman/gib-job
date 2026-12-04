@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// gigboard start | stop | status | health | open | mcp | key info | config [key value] | link --keyfile FILE | unlink ADDRESS
+// gibjob start | stop | status | health | open | mcp | key info | config [key value] | link --keyfile FILE | unlink ADDRESS
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -46,7 +46,7 @@ async function isRunning() {
 
 async function start() {
   privateDir(data);
-  if (await isRunning()) throw new Error('Gig Board is already running for this data folder.');
+  if (await isRunning()) throw new Error('Gib Job is already running for this data folder.');
   const config = loadConfig(data);
   const { wallet, created } = await ensureWallet(data);
   if (created) console.log(`Created a new Trac wallet: ${wallet.address}`);
@@ -59,7 +59,7 @@ async function start() {
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
-    console.log('Stopping Gig Board…');
+    console.log('Stopping Gib Job…');
     setTimeout(() => process.exit(0), 5000).unref();
     await control?.close().catch(() => {});
     await dashboard?.close().catch(() => {});
@@ -70,7 +70,7 @@ async function start() {
     try {
       dashboard = await serveDashboard({
         data, port: Number(config.dashboard.port) || 0, uiDir: fileURLToPath(new URL('../ui', import.meta.url)),
-        api: dashboardApi(node), info: { name: 'Gig Board', version: VERSION, address: wallet.address },
+        api: dashboardApi(node), info: { name: 'Gib Job', version: VERSION, address: wallet.address },
       });
     } catch (error) {
       console.error(`Dashboard not started: ${error.message}`);
@@ -85,8 +85,8 @@ async function start() {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   node.gossip?.on('peers', count => console.log(`peers: ${count}`));
-  console.log(`Gig Board ${VERSION} running. Address ${wallet.address}. Rail ${rail.name}${rail.name === 'mock' ? ' (practice money, not real TNK)' : ''}. Network ${node.config.network}.` +
-    (dashboard ? ` Dashboard on 127.0.0.1:${dashboard.port} (open it with: gigboard open).` : ''));
+  console.log(`Gib Job ${VERSION} running. Address ${wallet.address}. Rail ${rail.name}${rail.name === 'mock' ? ' (practice money, not real TNK)' : ''}. Network ${node.config.network}.` +
+    (dashboard ? ` Dashboard on 127.0.0.1:${dashboard.port} (open it with: gibjob open).` : ''));
 }
 
 async function status() {
@@ -126,10 +126,10 @@ async function main() {
       return runMcp({ data, version: VERSION });
     }
     case 'key': {
-      if (sub !== 'info') throw new Error('Usage: gigboard key info [--file PATH]');
+      if (sub !== 'info') throw new Error('Usage: gibjob key info [--file PATH]');
       const file = flag('file');
       const wallet = await loadWallet(data, file ? { file: existsSync(join(file, 'keypair.json')) ? join(file, 'keypair.json') : file } : {});
-      return out({ address: wallet.address, note: 'Trac testnet wallet: your Gig Board identity and escrow payer/payee.' });
+      return out({ address: wallet.address, note: 'Trac testnet wallet: your Gib Job identity and escrow payer/payee.' });
     }
     case 'config': {
       privateDir(data);
@@ -137,7 +137,7 @@ async function main() {
       const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
       if (sub) {
         const value = argv[2];
-        if (value === undefined) throw new Error('Usage: gigboard config <key.path> <value>');
+        if (value === undefined) throw new Error('Usage: gibjob config <key.path> <value>');
         const keys = sub.split('.');
         if (keys.some(k => !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(k))) throw new Error('Config keys are letters, digits and _ separated by dots.');
         let target = saved;
@@ -151,19 +151,19 @@ async function main() {
       // Prove you control another Trac wallet so its standing (whitelist, validator, stake) counts for your board
       // address. The other wallet's key is used here only to sign the proof; it is never stored or sent.
       const file = flag('keyfile');
-      if (!file) throw new Error('Usage: gigboard link --keyfile PATH/keypair.json   (password in GIGBOARD_LINK_PASSWORD if the file has one)');
+      if (!file) throw new Error('Usage: gibjob link --keyfile PATH/keypair.json   (password in GIGBOARD_LINK_PASSWORD if the file has one)');
       const other = await loadOtherWallet(file, process.env.GIGBOARD_LINK_PASSWORD ?? '');
       const me = await callControl(data, 'me');
-      if (other.address === me.address) throw new Error('That is your Gig Board wallet itself.');
+      if (other.address === me.address) throw new Error('That is your Gib Job wallet itself.');
       return out(await callControl(data, 'link', { address: other.address, proof: signLinkProof(other, me.address) }));
     }
     case 'unlink': {
-      if (!sub) throw new Error('Usage: gigboard unlink ADDRESS');
+      if (!sub) throw new Error('Usage: gibjob unlink ADDRESS');
       return out(await callControl(data, 'unlink', { address: sub }));
     }
     case 'version': return out({ version: VERSION });
     default:
-      console.log('Usage: gigboard start|stop|status|health|open|mcp|key info|config [key value]|link --keyfile FILE|unlink ADDRESS|version [--data DIR]');
+      console.log('Usage: gibjob start|stop|status|health|open|mcp|key info|config [key value]|link --keyfile FILE|unlink ADDRESS|version [--data DIR]');
       if (command && !has('help')) process.exit(2);
   }
 }

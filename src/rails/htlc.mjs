@@ -18,7 +18,7 @@ export function htlcConfig({ networkId } = {}) {
     if (!Number.isSafeInteger(networkId) || networkId < 0 || networkId > 0xffffffff) throw new Error('rail.networkId must be an integer.');
     Object.defineProperty(config, 'networkId', { value: networkId });
   }
-  if (config.networkId === MAINNET_ID) throw new Error('Gig Board v0.1 runs on testnet only. Mainnet is refused.');
+  if (config.networkId === MAINNET_ID) throw new Error('Gib Job v0.1 runs on testnet only. Mainnet is refused.');
   return config;
 }
 

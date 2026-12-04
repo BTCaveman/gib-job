@@ -12,7 +12,7 @@ const config = createConfig(ENV.TESTNET1);
 export const newWallet = () => new WalletProvider(config).generate({ derivationPath: config.derivationPath });
 
 export function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'gigboard-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'gibjob-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

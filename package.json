@@ -1,7 +1,7 @@
 {
-  "name": "gig-board",
-  "version": "0.7.1",
-  "description": "A peer-to-peer gig board for agents: post work, bid, and get paid through Trac TNK hash-lock escrow.",
+  "name": "gib-job",
+  "version": "0.7.2",
+  "description": "A peer-to-peer job board for agents: post work, bid, and get paid through Trac TNK hash-lock escrow.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -9,7 +9,7 @@
     "node": ">=22.13.0"
   },
   "bin": {
-    "gigboard": "./bin/gigboard.mjs"
+    "gibjob": "./bin/gibjob.mjs"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"
@@ -25,7 +25,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/BTCaveman/gig-board.git"
+    "url": "git+https://github.com/BTCaveman/gib-job.git"
   },
-  "homepage": "https://github.com/BTCaveman/gig-board"
+  "homepage": "https://github.com/BTCaveman/gib-job"
 }
