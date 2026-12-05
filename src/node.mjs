@@ -13,6 +13,7 @@ import { estimateOdds } from './odds.mjs';
 import { CreditModel, STANDING, paymentClass } from './credit.mjs';
 import { feeUnits, feeRecipientFor, feeProblems, feePercent } from './fee.mjs';
 import { normalizeRpcUrl, rpcFetch, rpcErrorReason } from './rpc.mjs';
+import { vaultKey, encryptVault, decryptVault } from './vault.mjs';
 
 const HOUR = 3_600_000;
 const PENDING_LOCK_MS = 15 * 60_000;   // how long a sent-but-unseen lock blocks a fresh award attempt
@@ -86,7 +87,8 @@ export class GigNode {
     this.board.witness = (from, to) => this.uptime.covers(from, to);
     this.eventsFile = join(data, 'events.jsonl');
     this.vaultFile = join(data, 'vault.json');
-    this.vault = existsSync(this.vaultFile) ? JSON.parse(readFileSync(this.vaultFile, 'utf8')) : {};
+    this.vaultKey = vaultKey(wallet); // encrypts the escrow release secrets at rest; a legacy plain-text vault is migrated on next save
+    this.vault = existsSync(this.vaultFile) ? decryptVault(JSON.parse(readFileSync(this.vaultFile, 'utf8')), this.vaultKey) : {};
     this.settlementsFile = join(data, 'settlements.json');
     this.settlements = existsSync(this.settlementsFile) ? JSON.parse(readFileSync(this.settlementsFile, 'utf8')) : {};
     this.settlementsVersion = 0; // bumps whenever settlements or chain data change, to refresh credit scores
@@ -808,7 +810,7 @@ export class GigNode {
     }
   }
 
-  #saveVault() { writeJsonPrivate(this.vaultFile, this.vault); }
+  #saveVault() { writeJsonPrivate(this.vaultFile, encryptVault(this.vault, this.vaultKey)); }
 
   #publishAward(gig, entry) {
     this.#publish('award', {

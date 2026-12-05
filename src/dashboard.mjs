@@ -85,7 +85,8 @@ export async function serveDashboard({ data, port, uiDir, api, info = {}, embedd
       res.end(type === 'application/json' ? JSON.stringify(body) : body);
     };
     if (!allowedHost(req.headers.host ?? '')) return send(403, { error: 'Forbidden host.' });
-    const url = new URL(req.url, `http://127.0.0.1:${actualPort}`);
+    let url;
+    try { url = new URL(req.url, `http://127.0.0.1:${actualPort}`); } catch { return send(400, { error: 'Bad request.' }); }
     sweep();
 
     if (req.method === 'GET' && url.pathname === '/auth') {
