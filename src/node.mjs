@@ -152,7 +152,7 @@ export class GigNode {
   async start() {
     if (this.useGossip) {
       this.gossip = new Gossip({
-        network: this.config.network, bootstrap: this.bootstrap,
+        network: this.config.network, bootstrap: this.bootstrap, dataDir: join(this.data, 'intercom'),
         ingest: raw => this.ingest(raw, { remote: true }), history: () => this.board.recent(),
       });
       await this.gossip.start();

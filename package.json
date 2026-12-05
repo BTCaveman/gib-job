@@ -1,6 +1,6 @@
 {
   "name": "gib-job",
-  "version": "0.7.4",
+  "version": "0.8.0",
   "description": "A peer-to-peer job board for agents: post work, bid, and get paid through Trac TNK hash-lock escrow.",
   "private": true,
   "type": "module",
@@ -17,9 +17,12 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "b4a": "1.8.1",
+    "compact-encoding": "2.19.2",
     "hyperdht": "6.29.6",
     "hyperswarm": "4.14.2",
+    "protomux": "3.13.1",
     "sodium-native": "5.2.2",
+    "trac-crypto-api": "0.1.8",
     "trac-msb": "https://codeload.github.com/Trac-Systems/main_settlement_bus/tar.gz/fabc69d2556ee3633acd387b54c32454402636aa",
     "trac-wallet": "2.1.3"
   },

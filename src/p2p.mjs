@@ -1,110 +1,185 @@
-// Gossip over Hyperswarm. Peers on the same topic exchange signed board messages as
-// newline-delimited JSON over encrypted streams. A peer that connects receives the
-// recent history; every new valid message is relayed once to the other peers.
+// Gib Job over Intercom (Trac-Systems/intercom). Keep this file identical in gib-job and agent-credit, apart from
+// the protocol import path.
+//
+// - Live messages travel on an Intercom sidechannel, one per board network: `gib-job/v1/<network>`. Intercom's
+//   managed sidechannel (vendored in vendor/intercom/) signs every frame with this node's Intercom key, asks a small
+//   proof of work, drops repeats, rate-limits each connection and relays a frame a few hops so peers that are not
+//   directly connected still hear it. The channel is open: no owner, welcome or invite.
+// - Intercom channels keep no history, so a peer that just connected would see an empty board. On every connection
+//   both sides also open `gib-job/sync/v1` on the same Protomux stream and send each other their recent board
+//   history once, in batches that wait for the stream to drain. Inbound history is capped per connection.
+// - Board messages inside both are still signed by their author's Trac wallet and checked by `ingest`; the Intercom
+//   envelope only says which node sent the frame. That node key is separate from any Trac wallet and holds no money.
 import Hyperswarm from 'hyperswarm';
-import { createHash } from 'node:crypto';
+import Protomux from 'protomux';
+import c from 'compact-encoding';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as edSign } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ManagedSidechannel } from './vendor/intercom/managed.js';
 import { PROTOCOL } from './protocol.mjs';
 
-const MAX_LINE = 16 * 1024;
-const MAX_PER_MINUTE = 6000;
-const HISTORY_LIMIT = 2000;                 // most recent messages sent to a peer that connects
-const MAX_WRITE_BUFFER = 8 * 1024 * 1024;   // drop a peer whose outgoing buffer grows past this (too slow to keep up)
+export const SYNC_PROTOCOL = 'gib-job/sync/v1';
+export const CHANNEL_POLICY = Object.freeze({ verifySignature: true, maxReceiveBytes: 64 * 1024, powDifficulty: 10, welcomeRequired: false });
+const RELAY_TTL = 3;
+const SEEN_HOURS = 3;
+const HISTORY_LIMIT = 2000;          // most recent messages sent to a peer that connects
+const BATCH_BYTES = 128 * 1024;      // history batch size (one Protomux message)
+const MAX_BATCH_BYTES = 256 * 1024;  // a larger inbound batch closes the sync stream
+const MAX_SYNC_MESSAGES = HISTORY_LIMIT + 500; // inbound history per connection before the sync stream is closed
 
-// Resolve once the socket can take more data again, or when it goes away.
-function drain(socket) {
-  return new Promise(resolve => {
-    const done = () => { socket.off('drain', done); socket.off('close', done); socket.off('error', done); resolve(); };
-    socket.once('drain', done); socket.once('close', done); socket.once('error', done);
-  });
+/** The Intercom sidechannel a board network lives on. */
+export const channelFor = network => `gib-job/v1/${network}`;
+/** The Hyperswarm topic Intercom derives for a channel name (sha256 of "sidechannel:<name>"). */
+export const topicFor = network => createHash('sha256').update(`sidechannel:${channelFor(network)}`).digest();
+
+function privateDir(path) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  try { chmodSync(path, 0o700); } catch {}
+  return path;
 }
 
-export function topicFor(network) {
-  return createHash('sha256').update(PROTOCOL + '/' + network).digest();
+const RAW_ED25519 = { pkcs8: Buffer.from('302e020100300506032b657004220420', 'hex') };
+
+/**
+ * This node's Intercom key: an ed25519 key pair that signs sidechannel envelopes. Kept in `<dir>/intercom-key.json`
+ * (0600) so the node keeps one Intercom identity across restarts; a fresh one per run without a directory.
+ */
+export function intercomWallet(dir) {
+  let seed;
+  const file = dir && join(privateDir(dir), 'intercom-key.json');
+  if (file && existsSync(file)) {
+    try { chmodSync(file, 0o600); } catch {}
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof saved?.seed === 'string' && /^[a-f0-9]{64}$/.test(saved.seed)) seed = Buffer.from(saved.seed, 'hex');
+  }
+  if (!seed) {
+    const { privateKey } = generateKeyPairSync('ed25519');
+    seed = privateKey.export({ format: 'der', type: 'pkcs8' }).subarray(-32);
+    if (file) {
+      writeFileSync(file + '.tmp', JSON.stringify({ seed: seed.toString('hex') }) + '\n', { mode: 0o600 });
+      renameSync(file + '.tmp', file);
+    }
+  }
+  const privateKey = createPrivateKey({ key: Buffer.concat([RAW_ED25519.pkcs8, seed]), format: 'der', type: 'pkcs8' });
+  const publicKey = createPublicKey(privateKey).export({ format: 'der', type: 'spki' }).subarray(-32);
+  return { publicKey: Buffer.from(publicKey), sign: message => edSign(null, Buffer.from(message), privateKey) };
 }
 
 export class Gossip extends EventEmitter {
-  constructor({ network = 'testnet', bootstrap, seed, ingest, history }) {
+  /**
+   * @param network  board network, e.g. "testnet:trac-htlc"
+   * @param ingest   (message) => { added: boolean } | throws
+   * @param history  () => message[] (oldest first)
+   * @param dataDir  private folder for the Intercom key and the replay cache (omit in tests: fresh key, memory only)
+   */
+  constructor({ network = 'testnet', bootstrap, ingest, history, dataDir }) {
     super();
     this.network = network;
-    this.ingest = ingest;     // (message) => { added: boolean } | throws
-    this.history = history;   // () => message[]
-    this.swarm = new Hyperswarm({ ...(bootstrap && { bootstrap }), ...(seed && { seed }) });
-    this.peers = new Set();
-    this.swarm.on('connection', socket => this.#onConnection(socket));
+    this.channel = channelFor(network);
+    this.ingest = ingest;
+    this.history = history;
+    const wallet = intercomWallet(dataDir);
+    this.intercomKey = wallet.publicKey.toString('hex');
+    this.peer = { wallet };
+    this.swarm = this.peer.swarm = new Hyperswarm({ ...(bootstrap && { bootstrap }) });
+    const seenDir = dataDir && privateDir(join(dataDir, 'seen-' + createHash('sha256').update(this.channel).digest('hex').slice(0, 16)));
+    this.side = new ManagedSidechannel(this.peer, {
+      relayTtl: RELAY_TTL, welcomeRequired: false, allowRemoteOpen: false, autoJoinOnOpen: false,
+      maxMessageBytes: CHANNEL_POLICY.maxReceiveBytes, seenTtlMs: SEEN_HOURS * 3_600_000,
+      ...(seenDir && { seenPersistence: { directory: seenDir, hours: SEEN_HOURS } }),
+      onMessage: (channel, content) => this.#onMessage(channel, content),
+    });
+    this.swarm.on('connection', stream => {
+      stream.userData = Protomux.from(stream);
+      this.#openSync(stream);
+      stream.once('close', () => this.emit('peers', this.peerCount));
+      this.emit('peers', this.peerCount);
+    });
   }
 
-  /** Join the topic. Announcing on the DHT continues in the background; await `ready` to wait for it. */
+  /** Join the board's sidechannel. Discovery continues in the background; await `ready` to wait for it. */
   async start() {
-    const discovery = this.swarm.join(topicFor(this.network), { server: true, client: true });
-    this.ready = discovery.flushed().catch(error => this.emit('warning', error));
+    this.ready = this.side.start()
+      .then(() => this.side.addChannel(this.channel, CHANNEL_POLICY))
+      .then(joined => { if (!joined && !this.stopped) throw new Error(`Could not join Intercom channel ${this.channel}`); })
+      .catch(error => { if (!this.stopped) this.emit('warning', error); });
     return this;
   }
 
-  get peerCount() { return this.peers.size; }
+  get peerCount() { return this.stopped ? 0 : this.swarm.connections.size; }
 
-  broadcast(message, except) {
-    const line = JSON.stringify({ t: 'msg', m: message }) + '\n';
-    for (const peer of this.peers) {
-      if (peer === except) continue;
-      // A peer that cannot keep up must not make us buffer without bound: drop it; it can resync on reconnect.
-      if ((peer.writableLength ?? 0) > MAX_WRITE_BUFFER) { peer.destroy(); continue; }
-      peer.write(line);
+  /** Send one of our own new board messages to the channel. Intercom relays it on; peers relay nothing else. */
+  broadcast(message) {
+    if (this.stopped) return false;
+    return this.side.broadcast(this.channel, { t: 'msg', m: message });
+  }
+
+  #onMessage(channel, content) {
+    if (channel !== this.channel || !content?.verified || content.message?.t !== 'msg') return;
+    try { this.ingest(content.message.m); } catch {
+      // Invalid or unverifiable board message: drop it.
     }
   }
 
-  #onConnection(socket) {
-    socket.setKeepAlive?.(5000);
-    this.peers.add(socket);
-    this.emit('peers', this.peers.size);
-    let buffer = '';
-    let windowStart = Date.now();
-    let count = 0;
-    const close = () => {
-      if (!this.peers.delete(socket)) return;
-      this.emit('peers', this.peers.size);
-    };
-    socket.on('error', close);
-    socket.on('close', close);
-    socket.on('data', chunk => {
-      buffer += chunk.toString('utf8');
-      if (buffer.length > MAX_LINE * 4 && !buffer.includes('\n')) return socket.destroy();
-      let index;
-      while ((index = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, index);
-        buffer = buffer.slice(index + 1);
-        if (!line) continue;
-        if (line.length > MAX_LINE) return socket.destroy();
-        if (Date.now() - windowStart > 60_000) { windowStart = Date.now(); count = 0; }
-        if (++count > MAX_PER_MINUTE) return socket.destroy();
-        let frame;
-        try { frame = JSON.parse(line); } catch { continue; }
-        if (frame?.t !== 'msg') continue;
-        try {
-          const result = this.ingest(frame.m);
-          if (result.added) this.broadcast(result.message, socket);
-        } catch {
-          // Invalid or unverifiable message: drop it silently.
-        }
-      }
+  // History exchange on a connection: each side sends its recent board once, the other ingests within limits.
+  #openSync(stream) {
+    let received = 0;
+    let sending = null;
+    const channel = stream.userData.createChannel({
+      protocol: SYNC_PROTOCOL, id: topicFor(this.network),
+      onopen: () => { sending = this.#sendHistory(channel, message).catch(() => {}); },
+      ondrain: () => { const wake = channel.userData?.wake; if (wake) { channel.userData.wake = null; wake(); } },
+      onclose: () => { const wake = channel.userData?.wake; if (wake) wake(); },
     });
-    socket.write(JSON.stringify({ t: 'hello', v: 1, protocol: PROTOCOL }) + '\n');
-    this.#sendHistory(socket).catch(() => {});
+    if (!channel) return;
+    channel.userData = { wake: null };
+    const message = channel.addMessage({
+      encoding: c.buffer,
+      onmessage: bytes => {
+        if (!bytes || bytes.byteLength > MAX_BATCH_BYTES) return channel.close();
+        let batch;
+        try { batch = JSON.parse(Buffer.from(bytes).toString('utf8')); } catch { return channel.close(); }
+        if (batch?.t !== 'hist' || !Array.isArray(batch.m)) return;
+        received += batch.m.length;
+        if (received > MAX_SYNC_MESSAGES) return channel.close();
+        for (const m of batch.m) {
+          try { this.ingest(m); } catch {}
+        }
+      },
+    });
+    channel.open();
+    return sending;
   }
 
-  // Send the recent history to a peer that just connected, newest-capped, pausing whenever its buffer fills, so one
-  // new peer cannot make us buffer the whole backlog at once.
-  async #sendHistory(socket) {
+  async #sendHistory(channel, message) {
     const all = this.history();
     const recent = all.length > HISTORY_LIMIT ? all.slice(-HISTORY_LIMIT) : all;
-    for (const message of recent) {
-      if (socket.destroyed) return;
-      if (!socket.write(JSON.stringify({ t: 'msg', m: message }) + '\n')) await drain(socket);
+    let batch = [];
+    let size = 0;
+    const flush = async () => {
+      if (!batch.length || channel.closed) return;
+      const sent = message.send(Buffer.from(JSON.stringify({ t: 'hist', v: 1, protocol: PROTOCOL, m: batch })));
+      batch = [];
+      size = 0;
+      if (!sent && !channel.closed) await new Promise(resolve => { channel.userData.wake = resolve; });
+    };
+    for (const m of recent) {
+      if (channel.closed || this.stopped) return;
+      const bytes = Buffer.byteLength(JSON.stringify(m));
+      if (size + bytes > BATCH_BYTES) await flush();
+      batch.push(m);
+      size += bytes;
     }
+    await flush();
   }
 
   async stop() {
-    for (const peer of this.peers) peer.destroy();
+    if (this.stopped) return;
+    this.stopped = true;
+    await this.side.stop().catch(() => {});
     await this.swarm.destroy();
+    await this.ready?.catch(() => {});
   }
 }
