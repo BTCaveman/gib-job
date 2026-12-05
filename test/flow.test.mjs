@@ -60,7 +60,7 @@ test('full gig: post, bid, award with escrow, deliver, reject, redeliver, accept
   await until(() => client.board.gigs.get(gig.id).state === 'delivered', { label: 'redelivery' });
 
   const workerBefore = Number(await worker.rail.balance());
-  const accepted = await client.accept({ gig: gig.id });
+  const accepted = await client.accept({ gig: gig.id, confirmNoDelivery: true });
   assert.equal(accepted.phase, 'completed');
   assert.equal(Number(await worker.rail.balance()), workerBefore + 4);
   await until(() => worker.board.gigs.get(gig.id).state === 'completed', { label: 'accept to reach worker' });
@@ -87,7 +87,7 @@ test('worker auto-claims when the client publishes accept but its claim did not 
   // Simulate: the client's claim fails silently but the accept (with preimage) is published.
   client.rail.claim = async () => ({ tx: 'a'.repeat(64) });
   const workerBefore = Number(await worker.rail.balance());
-  await client.accept({ gig: gig.id });
+  await client.accept({ gig: gig.id, confirmNoDelivery: true });
   await until(async () => Number(await worker.rail.balance()) === workerBefore + 1, { label: 'worker auto-claim' });
   assert.ok(worker.inbox().some(e => e.kind === 'paid'));
 });
@@ -150,7 +150,7 @@ test('out-of-order gossip: accept arriving before award still triggers the worke
   client.ingest(worker.board.messages.get(bid));
   await client.award({ gig: gig.id, bid });
   client.rail.claim = async () => ({ tx: 'c'.repeat(64) }); // client's own claim "fails"
-  await client.accept({ gig: gig.id });
+  await client.accept({ gig: gig.id, confirmNoDelivery: true });
   const of = type => [...client.board.messages.values()].find(m => m.type === type);
   const before = Number(await worker.rail.balance());
   worker.ingest(of('accept')); // arrives first, ignored for now

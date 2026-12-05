@@ -55,7 +55,7 @@ test('htlc rail builds signed MSB lock and claim operations and reads escrow sta
     if (path.startsWith('/v1/htlc/')) return escrow ? json({ htlc: escrow }) : new Response('{"error":"nf"}', { status: 404 });
     return new Response('{}', { status: 404 });
   };
-  const rail = new HtlcRail({ rpcUrl: 'http://rpc.test', wallet: locker, fetchImpl });
+  const rail = new HtlcRail({ rpcUrl: 'http://127.0.0.1:1', wallet: locker, fetchImpl });
   assert.equal(await rail.currentEpoch(), 500n);
   const gig = 'ab'.repeat(32);
   const { lockId } = await rail.lock({ amount: '2.5', claimAddress: worker.address, hashLock, refundEpoch: '600', metadata: Buffer.from(gig, 'hex') });

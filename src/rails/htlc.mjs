@@ -7,6 +7,7 @@ import { uint64ToBuffer } from 'trac-msb/src/utils/buffer.js';
 import { normalizeDecodedPayloadForJson } from 'trac-msb/src/utils/normalizers.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { units, tnk } from '../board.mjs';
+import { normalizeRpcUrl, rpcFetch, rpcErrorReason } from '../rpc.mjs';
 
 const MAINNET_ID = createConfig(ENV.MAINNET).networkId;
 
@@ -24,9 +25,8 @@ export function htlcConfig({ networkId } = {}) {
 
 export class HtlcRail {
   constructor({ rpcUrl, wallet, config = htlcConfig(), epochMs, confirmTimeoutMs = 180_000, requestTimeoutMs = 20_000, fetchImpl = fetch }) {
-    if (!/^https?:\/\//.test(rpcUrl ?? '')) throw new Error('Set rail.rpcUrl to a Trac Network RPC endpoint.');
     this.name = 'trac-htlc';
-    this.rpcUrl = rpcUrl.replace(/\/+$/, '');
+    this.rpcUrl = normalizeRpcUrl(rpcUrl); // https anywhere, or http on localhost; refuses other schemes/hosts
     this.wallet = wallet;
     this.address = wallet.address;
     this.config = config;
@@ -37,22 +37,23 @@ export class HtlcRail {
   }
 
   async #call(path, body) {
-    const signal = AbortSignal.timeout(this.requestTimeoutMs);
-    let response;
+    const endpoint = path.split('/').slice(0, 3).join('/');
+    let status, text;
     try {
-      response = await this.fetch(this.rpcUrl + path, body === undefined ? { signal } : {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal,
-      });
+      ({ status, text } = await rpcFetch(this.fetch, this.rpcUrl + path, {
+        timeoutMs: this.requestTimeoutMs,
+        ...(body !== undefined && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+      }));
     } catch (error) {
-      throw new Error(`Trac RPC ${path.split('/').slice(0, 3).join('/')} unreachable: ${error.name === 'TimeoutError' ? 'timed out' : error.message}`);
+      throw new Error(`Trac RPC ${endpoint} ${rpcErrorReason(error)}.`);
     }
-    const text = await response.text();
     let json;
-    try { json = JSON.parse(text); } catch { json = { error: text.slice(0, 200) }; }
+    try { json = JSON.parse(text); } catch { json = null; }
     // A missing escrow is a normal answer for reads. For writes, 404 means this node has no native HTLC.
-    if (response.status === 404 && body === undefined) return null;
-    if (response.status === 404) throw new Error('This Trac RPC endpoint does not support native HTLC escrow. Set rail.rpcUrl to one that does.');
-    if (!response.ok) throw new Error(`Trac RPC ${path.split('/').slice(0, 3).join('/')}: ${json.error ?? response.status}`);
+    if (status === 404 && body === undefined) return null;
+    if (status === 404) throw new Error('This Trac RPC endpoint does not support native HTLC escrow. Set rail.rpcUrl to one that does.');
+    if (status < 200 || status >= 300) throw new Error(`Trac RPC ${endpoint} failed (HTTP ${status}).`);
+    if (json === null) throw new Error(`Trac RPC ${endpoint} returned an unreadable response.`);
     return json;
   }
 

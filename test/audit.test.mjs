@@ -73,10 +73,10 @@ test('#2 accept is safe to retry after the claim landed but the reply was lost',
   const claim = s.client.rail.claim.bind(s.client.rail);
   s.client.rail.claim = async (...args) => { await claim(...args); throw new Error('reply lost'); };
   const workerBefore = Number(await s.worker.rail.balance());
-  await assert.rejects(s.client.accept({ gig: s.gig }), /reply lost/);
+  await assert.rejects(s.client.accept({ gig: s.gig, confirmNoDelivery: true }), /reply lost/);
   assert.equal(s.client.board.gigs.get(s.gig).state, 'awarded');
   s.client.rail.claim = claim;
-  const result = await s.client.accept({ gig: s.gig });
+  const result = await s.client.accept({ gig: s.gig, confirmNoDelivery: true });
   assert.equal(result.alreadyClaimed, true);
   assert.equal(s.client.board.gigs.get(s.gig).state, 'completed');
   assert.equal(Number(await s.worker.rail.balance()), workerBefore + 2, 'paid exactly once');
@@ -86,7 +86,7 @@ test('#2 accept after the refund epoch is refused with a clear message', async t
   const s = await setup(t);
   await s.client.award({ gig: s.gig, bid: s.bid });
   s.client.rail.currentEpoch = async () => BigInt(s.client.board.gigs.get(s.gig).award.refundEpoch);
-  await assert.rejects(s.client.accept({ gig: s.gig }), /refund epoch has passed/);
+  await assert.rejects(s.client.accept({ gig: s.gig, confirmNoDelivery: true }), /refund epoch has passed/);
 });
 
 test('#3 worker escrow check flags a missing gig tag and a passed refund epoch', async t => {
@@ -112,11 +112,11 @@ test('#4 htlc rail: a node without native HTLC gives a clear error, and requests
     if (path === '/v1/txv') return new Response(JSON.stringify({ txv: '07'.repeat(32) }));
     return new Response('{"error":"Not found"}', { status: 404 });
   };
-  const rail = new HtlcRail({ rpcUrl: 'http://rpc.test', wallet, fetchImpl: fetch404 });
+  const rail = new HtlcRail({ rpcUrl: 'http://127.0.0.1:1', wallet, fetchImpl: fetch404 });
   await assert.rejects(rail.lock({ amount: '1', claimAddress: worker.address, hashLock: 'a'.repeat(64), refundEpoch: '9' }), /does not support native HTLC/);
   assert.equal(await rail.get('b'.repeat(64)), null, 'a missing escrow on read is still null');
   const hang = (url, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
-  const slow = new HtlcRail({ rpcUrl: 'http://rpc.test', wallet, fetchImpl: hang, requestTimeoutMs: 50 });
+  const slow = new HtlcRail({ rpcUrl: 'http://127.0.0.1:1', wallet, fetchImpl: hang, requestTimeoutMs: 50 });
   await assert.rejects(slow.currentEpoch(), /timed out/);
 });
 

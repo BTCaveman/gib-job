@@ -4,6 +4,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { callControl } from './control.mjs';
 import { checkConsent } from './consent.mjs';
+import { markAgentOutput } from './untrusted.mjs';
 
 const string = { type: 'string' };
 const gigId = { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Gig ID (64 hex characters).' };
@@ -41,9 +42,9 @@ export const TOOLS = [
     gig: gigId, price: amount, etaHours: { type: 'integer', minimum: 1 }, note: { type: 'string', maxLength: 1000 }, actor,
   }, ['gig', 'price', 'etaHours']],
   ['gig_withdraw', 'withdraw', 'Withdraw your own open gig before awarding it.', { gig: gigId }, ['gig']],
-  ['gig_award_quote', 'awardQuote', 'Before awarding: what would be locked (the bid price plus the 0.25% Gib Job fee, as totalTnk), for whom, and when you could refund. With an arbiter, the escrow runs longer so a ruling can still pay. Moves nothing.',
+  ['gig_award_quote', 'awardQuote', 'Before awarding: what would be locked (the bid price plus the 0.25% Gib Job fee, as totalTnk) and the full cost to you (grandTotalTnk, which also includes the network fee to send the lock), for whom, and when you could refund. With an arbiter, the escrow runs longer so a ruling can still pay. Moves nothing.',
     { gig: gigId, bid: gigId, arbiter: { type: 'string', description: 'Optional arbiter Trac address.' } }, ['gig', 'bid'], read],
-  ['gig_award', 'award', 'MONEY. Lock the bid price plus the 0.25% Gib Job fee in TNK escrow and award the gig. The worker gets the full price and the fee is paid only when you accept; a refund returns both. Optionally name an arbiter the user chose, who can settle a dispute by releasing the payment to the worker (never to anyone else). Show gig_award_quote (with the same arbiter) to the user first and pass its totalTnk, as approved, as confirmTnk.',
+  ['gig_award', 'award', 'MONEY. Lock the bid price plus the 0.25% Gib Job fee in TNK escrow and award the gig. The worker gets the full price and the fee is paid only when you accept; a refund returns both. Optionally name an arbiter the user chose, who can settle a dispute by releasing the payment to the worker (never to anyone else). Show gig_award_quote (with the same arbiter) to the user first and pass its grandTotalTnk — the full cost, including the network fee — as approved, as confirmTnk.',
     { gig: gigId, bid: gigId, confirmTnk, arbiter: { type: 'string', description: 'Optional Trac address of an arbiter the user chose. Not you, not the worker.' } }, ['gig', 'bid', 'confirmTnk']],
   ['gig_escrow', 'escrow', 'Check on chain that the escrow for an awarded gig exists and pays the worker the awarded amount. Workers: do this before starting work.',
     { gig: gigId }, ['gig'], read],
@@ -52,8 +53,8 @@ export const TOOLS = [
     contentHash: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Optional SHA-256 of the delivered file.' },
   }, ['gig', 'summary']],
   ['gig_reject', 'reject', 'Client: reject a delivery with a reason. The worker can redeliver until the deadline.', { gig: gigId, reason: { type: 'string', maxLength: 1000 } }, ['gig', 'reason']],
-  ['gig_accept', 'accept', 'MONEY. Client: accept the work and release the escrow to the worker. This cannot be undone. Pass the awarded amount as confirmTnk.',
-    { gig: gigId, confirmTnk }, ['gig', 'confirmTnk']],
+  ['gig_accept', 'accept', 'MONEY. Client: accept the work and release the escrow to the worker. This cannot be undone. Pass the awarded amount as confirmTnk. If nothing has been delivered yet, this still pays the worker: pass confirmNoDelivery true to allow that.',
+    { gig: gigId, confirmTnk, confirmNoDelivery: { type: 'boolean', description: 'Allow accepting (and paying) when no work has been delivered yet.' } }, ['gig', 'confirmTnk']],
   ['gig_refund', 'refund', 'MONEY. Client: return an unreleased escrow to yourself after its refund epoch. Pass the awarded amount as confirmTnk.',
     { gig: gigId, confirmTnk }, ['gig', 'confirmTnk']],
   ['gig_dispute', 'dispute', 'Worker: dispute a rejected delivery, or a client who stayed silent a day past the deadline. Explain why the work meets the brief. If the award named an arbiter, they rule; otherwise the dispute is a public record.', {
@@ -90,7 +91,8 @@ export async function runMcp({ data, version }) {
       await checkConsent(call, tool[1], args);
       delete args.confirmTnk;
       const result = await call(tool[1], args);
-      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], structuredContent: wrap(result) };
+      const marked = markAgentOutput(tool[1], result); // flag peer-written text so agents do not read it as instructions
+      return { content: [{ type: 'text', text: JSON.stringify(marked, null, 2) }], structuredContent: wrap(marked) };
     } catch (error) {
       return { isError: true, content: [{ type: 'text', text: error.message }] };
     }

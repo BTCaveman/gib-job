@@ -132,7 +132,7 @@ test('only the named arbiter can rule, and only with arbiter.enabled; a bad seal
   // A ruling signed by someone else is ignored by every node.
   const stranger = await newWallet();
   const fake = signMessage(stranger, 'ruling', { gig: s.gig, decision: 'client' }, Date.now());
-  s.worker.ingest(fake, { remote: true });
+  assert.throws(() => s.worker.ingest(fake, { remote: true }), /no role/);
   assert.equal(s.worker.board.gigs.get(s.gig).state, 'disputed');
 });
 

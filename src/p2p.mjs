@@ -8,6 +8,16 @@ import { PROTOCOL } from './protocol.mjs';
 
 const MAX_LINE = 16 * 1024;
 const MAX_PER_MINUTE = 6000;
+const HISTORY_LIMIT = 2000;                 // most recent messages sent to a peer that connects
+const MAX_WRITE_BUFFER = 8 * 1024 * 1024;   // drop a peer whose outgoing buffer grows past this (too slow to keep up)
+
+// Resolve once the socket can take more data again, or when it goes away.
+function drain(socket) {
+  return new Promise(resolve => {
+    const done = () => { socket.off('drain', done); socket.off('close', done); socket.off('error', done); resolve(); };
+    socket.once('drain', done); socket.once('close', done); socket.once('error', done);
+  });
+}
 
 export function topicFor(network) {
   return createHash('sha256').update(PROTOCOL + '/' + network).digest();
@@ -35,7 +45,12 @@ export class Gossip extends EventEmitter {
 
   broadcast(message, except) {
     const line = JSON.stringify({ t: 'msg', m: message }) + '\n';
-    for (const peer of this.peers) if (peer !== except) peer.write(line);
+    for (const peer of this.peers) {
+      if (peer === except) continue;
+      // A peer that cannot keep up must not make us buffer without bound: drop it; it can resync on reconnect.
+      if ((peer.writableLength ?? 0) > MAX_WRITE_BUFFER) { peer.destroy(); continue; }
+      peer.write(line);
+    }
   }
 
   #onConnection(socket) {
@@ -74,7 +89,18 @@ export class Gossip extends EventEmitter {
       }
     });
     socket.write(JSON.stringify({ t: 'hello', v: 1, protocol: PROTOCOL }) + '\n');
-    for (const message of this.history()) socket.write(JSON.stringify({ t: 'msg', m: message }) + '\n');
+    this.#sendHistory(socket).catch(() => {});
+  }
+
+  // Send the recent history to a peer that just connected, newest-capped, pausing whenever its buffer fills, so one
+  // new peer cannot make us buffer the whole backlog at once.
+  async #sendHistory(socket) {
+    const all = this.history();
+    const recent = all.length > HISTORY_LIMIT ? all.slice(-HISTORY_LIMIT) : all;
+    for (const message of recent) {
+      if (socket.destroyed) return;
+      if (!socket.write(JSON.stringify({ t: 'msg', m: message }) + '\n')) await drain(socket);
+    }
   }
 
   async stop() {

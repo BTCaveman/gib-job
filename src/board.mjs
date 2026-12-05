@@ -21,10 +21,12 @@ export const LATE_TOLERANCE_MS = HOUR;    // a delivery this soon after the dead
 export const LATE_SEEN_MS = 2 * HOUR;     // a delivery first seen this long after its date, by a node online the whole time, was backdated
 const OPEN_WORK = ['awarded', 'delivered', 'rejected', 'disputed'];
 const order = (a, b) => (a.at - b.at) || (STAGE[a.type] - STAGE[b.type]) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const msgBytes = m => Buffer.byteLength(JSON.stringify(m));
 
 export class Board {
   constructor() {
     this.messages = new Map(); // id -> message
+    this.bytes = 0;            // total JSON bytes of stored messages, for the global storage cap
     this.byGig = new Map();    // gigId -> Set<id>
     this.gigs = new Map();     // gigId -> derived gig
     this.linkMessages = [];
@@ -41,6 +43,7 @@ export class Board {
   add(message, { seenAt } = {}) {
     if (this.messages.has(message.id)) return false;
     this.messages.set(message.id, message);
+    this.bytes += msgBytes(message);
     if (Number.isFinite(seenAt)) this.seenAt.set(message.id, seenAt);
     if (message.type === 'link') {
       this.linkMessages.push(message);
@@ -288,6 +291,8 @@ export class Board {
 // ---------- limits for messages from the network (shared by Gib Job and Agent Credit) ----------
 export const LIMITS = Object.freeze({
   maxFutureMs: 10 * 60_000,         // messages dated further ahead are refused
+  maxMessages: 200_000,             // total stored messages across all gigs (a hard ceiling over the per-gig/author caps)
+  maxBytes: 128 * 1024 * 1024,      // total stored message bytes
   maxMessagesPerGig: 1000,
   maxLiveGigsPerAuthor: 50,         // open, unexpired gigs one address may have
   maxLinkMessagesPerAuthor: 20,
@@ -296,9 +301,38 @@ export const LIMITS = Object.freeze({
   keepUnawardedMs: 30 * 24 * HOUR,  // gigs that ended without an award are dropped this long after they closed
 });
 
+/**
+ * Whether `message.author` could ever hold the role its type needs on a KNOWN gig `g`. False means the message can
+ * never apply, so it must not be stored, relayed or counted against the gig's cap (the signer has no role here).
+ * Roles that depend on the award (worker, arbiter) are allowed to wait while the award is unseen.
+ */
+export function roleAllows(g, message) {
+  const isClient = message.author === g.client;
+  const worker = g.award?.worker;     // undefined until the award is seen
+  const arbiter = g.award?.arbiter;
+  switch (message.type) {
+    case 'interest':
+    case 'bid':      return !isClient;                                            // a client cannot bid on their own gig
+    case 'withdraw':
+    case 'award':
+    case 'answer':
+    case 'reject':
+    case 'accept':   return isClient;                                             // client only
+    case 'deliver':
+    case 'dispute':  return worker === undefined || message.author === worker;    // the awarded worker only, once known
+    case 'seal':
+    case 'ruling':   return arbiter === undefined || message.author === arbiter;  // the named arbiter only, once known
+    case 'review':   return isClient || worker === undefined || message.author === worker; // either party
+    default:         return false;
+  }
+}
+
 /** Throw if a message from the network should not be stored. Call before Board.add. */
 export function admit(board, message, now = Date.now()) {
   if (message.at > now + LIMITS.maxFutureMs) throw new Error('Message is dated in the future.');
+  // Global ceilings: new keys are free and the per-author/per-gig caps do not bound the total, so cap it directly.
+  if (board.messages.size >= LIMITS.maxMessages) throw new Error('The board is at its message limit.');
+  if (board.bytes + msgBytes(message) > LIMITS.maxBytes) throw new Error('The board is at its storage limit.');
   if (message.type === 'link') {
     if (board.linkMessages.filter(m => m.author === message.author).length >= LIMITS.maxLinkMessagesPerAuthor) throw new Error('Too many link messages from this address.');
     return;
@@ -308,7 +342,13 @@ export function admit(board, message, now = Date.now()) {
   if (message.type === 'gig') {
     if (message.body.expiresAt < now - LIMITS.keepUnawardedMs) throw new Error('This gig closed long ago.');
     if (board.liveGigs(message.author, now) >= LIMITS.maxLiveGigsPerAuthor) throw new Error('Too many open gigs from this address.');
-  } else if (!board.gigs.has(gigId) && !board.byGig.has(gigId)) {
+    return;
+  }
+  const g = board.gigs.get(gigId);
+  if (g) {
+    // Known gig: only store what the signer could actually be party to, so junk cannot fill the gig's cap.
+    if (!roleAllows(g, message)) throw new Error('The signer has no role on this gig.');
+  } else if (!board.byGig.has(gigId)) {
     let orphans = 0;
     for (const id of board.byGig.keys()) if (!board.gigs.has(id)) orphans++;
     if (orphans >= LIMITS.maxOrphans) throw new Error('Too many messages for unknown gigs.');
