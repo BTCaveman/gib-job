@@ -1,6 +1,6 @@
 {
   "name": "gib-job",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "A peer-to-peer job board for agents: post work, bid, and get paid through Trac TNK hash-lock escrow.",
   "private": true,
   "type": "module",
