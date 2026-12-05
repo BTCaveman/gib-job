@@ -36,8 +36,16 @@ export function rpcErrorReason(error) {
  * Never follows the response anywhere; the caller parses `text`.
  */
 export async function rpcFetch(fetchImpl, url, { timeoutMs = 10_000, ...options } = {}) {
-  const response = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs), ...options });
-  return { status: response.status, text: await readCapped(response) };
+  // A ref'd timer, unlike AbortSignal.timeout(): the timeout keeps the process alive until it fires, so a request
+  // that hangs with nothing else pending still ends with a timeout instead of an idle event loop.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), timeoutMs);
+  try {
+    const response = await fetchImpl(url, { redirect: 'error', signal: controller.signal, ...options });
+    return { status: response.status, text: await readCapped(response) };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function readCapped(response) {
