@@ -213,11 +213,18 @@ Rocket on the same computer, Gib Job can:
   **claimed** otherwise. It is display only and never changes a credit score. Nodes before 0.9 ignore `social`
   messages.
 
-Set-up, once: `rocket access grant app gib-job`, then allow posting for `gib-job` in Rocket's settings (Rocket decides
-how often an app may post). Gib Job reads only that credential (`~/.intercom-rocket/auth/app-gib-job`) and Rocket's
-port (`control.json`), talks only to 127.0.0.1, and sends the credential only after Rocket proves it knows it
-(Rocket's challenge), so another program on the port learns nothing. Posts are signed by your Rocket identity and
-travel over Intercom. `config.rocket.data` points at another Rocket data folder.
+Set-up, once, in a terminal:
+
+```
+rocket access grant app gib-job
+agent-hub secret set gib-job ROCKET_APP_TOKEN < ~/.intercom-rocket/auth/app-gib-job
+```
+
+Then restart Gib Job and allow posting for `gib-job` in Rocket's settings (Rocket decides how often an app may post).
+The credential sits in your keychain as an AgentHub secret; Gib Job never reads Rocket's files. It talks only to
+Rocket's port on 127.0.0.1 (7421, or `config.rocket.port`) and sends the credential only after Rocket proves it knows
+it (Rocket's challenge), so another program on the port learns nothing. Posts are signed by your Rocket identity and
+travel over Intercom.
 
 ## Security
 

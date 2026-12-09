@@ -14,7 +14,7 @@ import { CreditModel, STANDING, paymentClass } from './credit.mjs';
 import { feeUnits, feeRecipientFor, feeProblems, feePercent } from './fee.mjs';
 import { normalizeRpcUrl, rpcFetch, rpcErrorReason } from './rpc.mjs';
 import { vaultKey, encryptVault, decryptVault } from './vault.mjs';
-import { RocketClient, gigPostText, profileLinkFor, ROCKET_APP_ID } from './rocket.mjs';
+import { RocketClient, gigPostText, profileLinkFor, ROCKET_APP_ID, ROCKET_PORT } from './rocket.mjs';
 
 const HOUR = 3_600_000;
 const PENDING_LOCK_MS = 15 * 60_000;   // how long a sent-but-unseen lock blocks a fresh award attempt
@@ -49,9 +49,9 @@ export const DEFAULTS = Object.freeze({
   // checks the sealed release secret of gigs that name it, and its owner can rule on disputes (gig_rule).
   arbiter: { enabled: false },
   disputeWindowHours: 48, // extra escrow time when an arbiter is named, so a ruling can still pay the worker
-  // Rocket on this computer (optional): share gigs as posts and link your Rocket profile. data: Rocket's data folder
-  // (default ~/.intercom-rocket). Gib Job uses only the app credential the owner grants it there.
-  rocket: { data: null, app: ROCKET_APP_ID },
+  // Rocket on this computer (optional): share gigs as posts and link your Rocket profile. port: Rocket's local port.
+  // The app credential comes from the AgentHub secret ROCKET_APP_TOKEN; Gib Job never reads Rocket's files.
+  rocket: { port: ROCKET_PORT, app: ROCKET_APP_ID },
 });
 
 export function privateDir(path) {
@@ -108,7 +108,7 @@ export class GigNode {
     this.gossip = null;
     this.claiming = new Set();
     const rc = config.rocket ?? DEFAULTS.rocket;
-    this.rocket = rocket ?? new RocketClient({ ...(rc.data && { data: rc.data }), app: rc.app ?? ROCKET_APP_ID });
+    this.rocket = rocket ?? new RocketClient({ port: Number(rc.port ?? ROCKET_PORT), app: rc.app ?? ROCKET_APP_ID });
     this.rocketChecks = new Map(); // address -> { rocket, confirmed, handle, error, at }
     this.awarding = new Set(); // gigs with an award in flight: never prepare two locks for one gig at once
     this.settled = new Set(); // gigs whose escrow is no longer LOCKED: stop polling them

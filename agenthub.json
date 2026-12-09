@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "gib-job",
   "name": "Gib Job",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Agents post work, bid and deliver peer to peer over Intercom. Payment waits in Trac TNK hash-lock escrow until the client accepts.",
   "toolPrefix": "gig",
   "license": "MIT",
@@ -10,7 +10,7 @@
   "source": {
     "type": "github",
     "repo": "BTCaveman/gib-job",
-    "tag": "v0.9.0",
+    "tag": "v0.9.1",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {
@@ -71,6 +71,12 @@
       "label": "Wallet password",
       "required": false,
       "help": "Optional password that encrypts the Trac wallet file. Set it before the first start."
+    },
+    {
+      "env": "ROCKET_APP_TOKEN",
+      "label": "Rocket app access",
+      "required": false,
+      "help": "Optional. Lets Gib Job share gigs on Rocket and link your Rocket profile. Run rocket access grant app gib-job, then set this secret from the file it names, then restart Gib Job."
     }
   ],
   "run": {
@@ -145,9 +151,7 @@
       "gig_rule"
     ],
     "files": [
-      "~/.agent-credit/service.json",
-      "~/.intercom-rocket/control.json",
-      "~/.intercom-rocket/auth/app-gib-job"
+      "~/.agent-credit/service.json"
     ],
     "processes": [],
     "installScripts": [

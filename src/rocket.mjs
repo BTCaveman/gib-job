@@ -1,18 +1,17 @@
 // Rocket (Trac's Intercom social network) on this computer, through Rocket's own app access.
 //
-// The owner grants Gib Job its own Rocket credential once: `rocket access grant app gib-job`. Rocket writes it to
-// <rocket data>/auth/app-gib-job (0600) and labels everything sent with it as coming from an app. The owner decides in
-// Rocket's settings whether that app may post, and how often. Gib Job reads only that one file and Rocket's
-// control.json (for the port), talks only to 127.0.0.1, and before sending the credential checks that the node on
-// the port knows it (Rocket's HMAC challenge), so an impostor on the port learns nothing.
+// The owner grants Gib Job its own Rocket credential once (`rocket access grant app gib-job`) and hands it to Gib Job
+// as an AgentHub secret (ROCKET_APP_TOKEN, kept in the keychain). Gib Job never reads Rocket's files. It talks only to
+// Rocket's local port (127.0.0.1, default 7421, config rocket.port), and before sending the credential it checks that
+// the node on that port knows it (Rocket's HMAC challenge), so another program on the port learns nothing. The owner
+// decides in Rocket's settings whether the app may post, and how often; Rocket labels its posts as sent by an app.
 //
 // Rocket's posts travel peer to peer over Intercom, signed by the owner's Rocket identity. Nothing goes to a server.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 
 export const ROCKET_APP_ID = 'gib-job';
+export const ROCKET_PORT = 7421;
+export const TOKEN_ENV = 'ROCKET_APP_TOKEN';
 // Public landing page for gig and profile links (static, holds no gig data; the part after # never leaves the browser).
 export const PAGE_URL = 'https://btcaveman.github.io/gib-job/';
 const TIMEOUT_MS = 8_000;
@@ -21,17 +20,6 @@ const KEY = /^[a-f0-9]{64}$/;
 
 export const profileLinkFor = address => `${PAGE_URL}#/u/${address}`;
 export const gigLinkFor = (topic, gig) => `${PAGE_URL}#/gig/${encodeURIComponent(topic)}/${gig}`;
-
-/** Small private file (0600, regular, owned by us): Rocket's own rules for its credential files. */
-function readPrivate(file, maxBytes = 4096) {
-  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > maxBytes) throw new Error('not a small regular file');
-    if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) throw new Error('readable by other users');
-    return readFileSync(fd, 'utf8').trim();
-  } finally { closeSync(fd); }
-}
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const proofOf = (hash, port, kind, id, nonce) =>
@@ -53,21 +41,19 @@ async function readJson(response) {
 }
 
 export class RocketClient {
-  constructor({ data = join(homedir(), '.intercom-rocket'), app = ROCKET_APP_ID, fetchImpl = fetch } = {}) {
-    Object.assign(this, { data, app, fetchImpl });
+  constructor({ port = ROCKET_PORT, app = ROCKET_APP_ID, token = () => process.env[TOKEN_ENV], fetchImpl = fetch } = {}) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('rocket.port must be a port number.');
+    Object.assign(this, { port, app, token, fetchImpl });
   }
 
-  #credentials() {
-    let port, token;
-    try {
-      ({ port } = JSON.parse(readPrivate(join(this.data, 'control.json'))));
-      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('bad port');
-    } catch { throw new Error('Rocket is not running on this computer.'); }
-    try { token = readPrivate(join(this.data, 'auth', `app-${this.app}`)); } catch {
-      throw new Error(`Gib Job has no Rocket access yet. In a terminal: rocket access grant app ${this.app} (then allow posting for it in Rocket's settings).`);
+  #token() {
+    const token = (typeof this.token === 'function' ? this.token() : this.token)?.trim();
+    if (!token) {
+      throw new Error(`Gib Job has no Rocket access yet. In a terminal: rocket access grant app ${this.app}, then ` +
+        `agent-hub secret set ${this.app} ${TOKEN_ENV} < <the file it names>, then restart Gib Job and allow posting for ` +
+        `${this.app} in Rocket's settings.`);
     }
-    if (!token) throw new Error('The Rocket credential file is empty.');
-    return { port, token };
+    return token;
   }
 
   async #fetch(url, options = {}) {
@@ -77,7 +63,8 @@ export class RocketClient {
   /** Call one Rocket tool as the gib-job app. Returns Rocket's `data`. */
   async tool(name, args = {}) {
     if (!/^[a-z_]{1,40}$/.test(name)) throw new Error('Bad Rocket tool name.');
-    const { port, token } = this.#credentials();
+    const token = this.#token();
+    const port = this.port;
     const base = `http://127.0.0.1:${port}/api/v1/`;
     try {
       // Rocket proves it knows our credential before we send it.
@@ -89,7 +76,7 @@ export class RocketClient {
           !timingSafeEqual(Buffer.from(reply, 'hex'), Buffer.from(want, 'hex'))) throw new Error('proof');
     } catch (error) {
       throw new Error(error.message === 'proof' ? 'The program on Rocket\'s port did not prove it is your Rocket; nothing was sent.'
-        : 'Rocket is not answering.');
+        : `Rocket is not answering on port ${port}.`);
     }
     let result;
     try {

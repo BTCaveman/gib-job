@@ -144,7 +144,9 @@ unverified for credit scores (`payment.status` `no-fee`).
 
 Rocket is Trac's peer-to-peer social network on Intercom. Gib Job uses the Rocket running on the same computer,
 through the app access Rocket gives it. The owner sets it up once, in a terminal: `rocket access grant app gib-job`,
-then allows posting for the app `gib-job` in Rocket's settings. Rocket labels these posts as sent by an app.
+then `agent-hub secret set gib-job ROCKET_APP_TOKEN < ~/.intercom-rocket/auth/app-gib-job`, restarts Gib Job, and
+allows posting for the app `gib-job` in Rocket's settings. Ask the owner to run these; never handle the credential
+yourself. Rocket labels these posts as sent by an app.
 
 - **Sharing a gig** (`gig_share`): only when the user asks to share that gig. Call it with `dryRun: true` first, show
   the text, and post after the user agrees. Only open gigs can be shared. Links and @mentions in gig titles are

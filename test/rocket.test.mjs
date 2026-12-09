@@ -2,7 +2,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GigNode } from '../src/node.mjs';
 import { Board, admit, LIMITS } from '../src/board.mjs';
@@ -55,20 +54,17 @@ test('gig post text: under 500 characters, links and mentions removed, page link
 });
 
 /** A fake Rocket on a fake port: answers the proof with the right (or a wrong) key and records what it got. */
-function fakeRocket(t, { token = 'tok-' + 'z'.repeat(40), impostor = false, tools = {} } = {}) {
-  const data = tempDir(t);
-  mkdirSync(join(data, 'auth'), { mode: 0o700 });
-  writeFileSync(join(data, 'control.json'), JSON.stringify({ port: 47999 }), { mode: 0o600 });
-  writeFileSync(join(data, 'auth', 'app-gib-job'), token + '\n', { mode: 0o600 });
+function fakeRocket(t, { token = 'tok-' + 'z'.repeat(40), impostor = false, tools = {}, port = 47999 } = {}) {
   const seen = [];
   const fetchImpl = async (url, options = {}) => {
     const u = new URL(url);
     assert.equal(u.hostname, '127.0.0.1');
+    assert.equal(u.port, String(port));
     assert.equal(options.redirect, 'error');
     seen.push({ path: u.pathname, auth: options.headers?.authorization ?? null, body: options.body ? JSON.parse(options.body) : null });
     if (u.pathname === '/api/v1/proof') {
       const hash = createHash('sha256').update(impostor ? 'other' : token).digest('hex');
-      const proof = createHmac('sha256', hash).update(['rocket/http/v1', '47999', u.searchParams.get('kind'),
+      const proof = createHmac('sha256', hash).update(['rocket/http/v1', String(port), u.searchParams.get('kind'),
         u.searchParams.get('id'), u.searchParams.get('nonce')].join('\n')).digest('hex');
       return Response.json({ ok: true, data: { proof } });
     }
@@ -77,7 +73,7 @@ function fakeRocket(t, { token = 'tok-' + 'z'.repeat(40), impostor = false, tool
     if (!handler) return Response.json({ ok: false, error: { code: 'not_found', message: 'no tool' } });
     return Response.json({ ok: true, data: handler(JSON.parse(options.body)) });
   };
-  return { client: new RocketClient({ data, fetchImpl }), seen, data };
+  return { client: new RocketClient({ port, token, fetchImpl }), seen };
 }
 
 test('Rocket client: the credential is sent only after the node proves it knows it', async t => {
@@ -93,15 +89,27 @@ test('Rocket client: the credential is sent only after the node proves it knows 
   assert.equal(bad.seen.length, 1);
 });
 
-test('Rocket client: clear errors when Rocket or the grant is missing, and Rocket refusals pass through', async t => {
-  const none = new RocketClient({ data: join(tempDir(t), 'nothing'), fetchImpl: () => assert.fail('no fetch') });
-  await assert.rejects(none.me(), /Rocket is not running/);
-  const r = fakeRocket(t);
-  const { rmSync } = await import('node:fs');
-  rmSync(join(r.data, 'auth', 'app-gib-job'));
-  await assert.rejects(r.client.me(), /rocket access grant app gib-job/);
-  const refusing = fakeRocket(t, { tools: {} });
+test('Rocket client: clear errors when the secret is missing or Rocket is down, and refusals pass through', async () => {
+  const none = new RocketClient({ token: () => undefined, fetchImpl: () => assert.fail('no fetch without a token') });
+  await assert.rejects(none.me(), /rocket access grant app gib-job.*agent-hub secret set gib-job ROCKET_APP_TOKEN/);
+  const down = new RocketClient({ token: 'x', fetchImpl: async () => { throw new TypeError('fetch failed'); } });
+  await assert.rejects(down.me(), /not answering on port 7421/);
+  assert.throws(() => new RocketClient({ port: 0 }), /port number/);
+  const refusing = fakeRocket({}, { tools: {} });
   await assert.rejects(refusing.client.post({ text: 'x' }), /Rocket refused \(not_found\)/);
+});
+
+test('Rocket client: the token comes from ROCKET_APP_TOKEN by default', async () => {
+  const saved = process.env.ROCKET_APP_TOKEN;
+  process.env.ROCKET_APP_TOKEN = 'tok-env';
+  try {
+    const r = fakeRocket({}, { token: 'tok-env', tools: { profile: () => ({ profile: { key: KEY_A } }) } });
+    const client = new RocketClient({ port: 47999, fetchImpl: r.client.fetchImpl });
+    assert.equal((await client.me()).key, KEY_A);
+    assert.match(r.seen[1].auth, /^Bearer tok-env$/);
+  } finally {
+    if (saved === undefined) delete process.env.ROCKET_APP_TOKEN; else process.env.ROCKET_APP_TOKEN = saved;
+  }
 });
 
 async function soloNode(t, rocket) {
@@ -150,10 +158,10 @@ test('node: a profile that links to someone else does not confirm, and a dead Ro
   const node = await soloNode(t, r.client);
   await node.rocketLink();
   assert.equal((await node.social({ refresh: true })).state, 'claimed');
-  node.rocket = new RocketClient({ data: join(tempDir(t), 'gone') });
+  node.rocket = new RocketClient({ token: 'x', fetchImpl: async () => { throw new TypeError('fetch failed'); } });
   const view = await node.social({ refresh: true });
   assert.equal(view.state, 'claimed');
-  assert.match(view.unchecked, /not running/);
+  assert.match(view.unchecked, /not answering/);
 });
 
 test('node: share an open gig (dry run and posted); closed gigs are refused', async t => {
