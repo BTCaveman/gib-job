@@ -40,7 +40,9 @@ export function markAgentOutput(method, result) {
     out = { items };
   } else {
     out = structuredClone(result);
-    markGig(out, flag);
+    if (method === 'social' || method === 'rocketLink') rename(out, 'handle', flag); // Rocket handles are chosen by their owners
+    else if (method === 'share') rename(out, 'text', flag);                          // embeds the gig's (cleaned) title
+    else markGig(out, flag);
   }
   if (flag.touched) out._warning = NOTICE;
   return out;

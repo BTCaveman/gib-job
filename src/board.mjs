@@ -13,7 +13,7 @@ export const hashOf = preimageHex => createHash('sha256').update(Buffer.from(pre
 
 // Replay order: time, then lifecycle stage (so same-millisecond messages replay causally), then id.
 const STAGE = { gig: 0, interest: 1, bid: 2, withdraw: 3, award: 4, seal: 5, deliver: 6, reject: 7, dispute: 8, answer: 9,
-  ruling: 10, accept: 11, review: 12, link: 13 };
+  ruling: 10, accept: 11, review: 12, link: 13, social: 14 };
 export const MAX_LINKS = 5; // linked wallets per board address
 const HOUR = 3_600_000;
 export const REVIEW_GRACE_MS = 24 * HOUR; // time after the deadline before unpaid or missing work counts
@@ -31,6 +31,8 @@ export class Board {
     this.gigs = new Map();     // gigId -> derived gig
     this.linkMessages = [];
     this.links = new Map();    // linked address -> board address that proved control of it
+    this.socialMessages = [];
+    this.socials = new Map();  // board address -> { rocket, at }: its newest social claim
     this.seenAt = new Map();   // id -> when this node first received the message (when known)
     // (from, to) => true when this node was online with peers for that whole span. Set by the app; without it,
     // message dates are taken as given.
@@ -48,6 +50,14 @@ export class Board {
     if (message.type === 'link') {
       this.linkMessages.push(message);
       this.#deriveLinks();
+      return true;
+    }
+    if (message.type === 'social') {
+      this.socialMessages.push(message);
+      const current = this.socials.get(message.author);
+      if (!current || order(current.message, message) < 0) {
+        this.socials.set(message.author, { rocket: message.body.rocket ?? null, at: message.at, message });
+      }
       return true;
     }
     const gigId = message.type === 'gig' ? message.id : message.body.gig;
@@ -96,6 +106,9 @@ export class Board {
     }
     this.links = links;
   }
+
+  /** The Rocket identity this address claims (its newest social message), or null. */
+  rocketOf(address) { return this.socials.get(address)?.rocket ?? null; }
 
   /** Wallets proven to belong to this board address. */
   linksOf(address) { return [...this.links].filter(([, p]) => p === address).map(([linked]) => linked); }
@@ -296,6 +309,7 @@ export const LIMITS = Object.freeze({
   maxMessagesPerGig: 1000,
   maxLiveGigsPerAuthor: 50,         // open, unexpired gigs one address may have
   maxLinkMessagesPerAuthor: 20,
+  maxSocialMessagesPerAuthor: 20,
   maxOrphans: 2000,                 // messages waiting for a gig this node has not seen
   orphanMs: 24 * HOUR,              // orphans older than this are dropped on start
   keepUnawardedMs: 30 * 24 * HOUR,  // gigs that ended without an award are dropped this long after they closed
@@ -335,6 +349,10 @@ export function admit(board, message, now = Date.now()) {
   if (board.bytes + msgBytes(message) > LIMITS.maxBytes) throw new Error('The board is at its storage limit.');
   if (message.type === 'link') {
     if (board.linkMessages.filter(m => m.author === message.author).length >= LIMITS.maxLinkMessagesPerAuthor) throw new Error('Too many link messages from this address.');
+    return;
+  }
+  if (message.type === 'social') {
+    if (board.socialMessages.filter(m => m.author === message.author).length >= LIMITS.maxSocialMessagesPerAuthor) throw new Error('Too many social messages from this address.');
     return;
   }
   const gigId = message.type === 'gig' ? message.id : message.body.gig;

@@ -14,6 +14,7 @@ import { CreditModel, STANDING, paymentClass } from './credit.mjs';
 import { feeUnits, feeRecipientFor, feeProblems, feePercent } from './fee.mjs';
 import { normalizeRpcUrl, rpcFetch, rpcErrorReason } from './rpc.mjs';
 import { vaultKey, encryptVault, decryptVault } from './vault.mjs';
+import { RocketClient, gigPostText, profileLinkFor, ROCKET_APP_ID } from './rocket.mjs';
 
 const HOUR = 3_600_000;
 const PENDING_LOCK_MS = 15 * 60_000;   // how long a sent-but-unseen lock blocks a fresh award attempt
@@ -27,6 +28,7 @@ const CHAIN_ERROR_TTL_MS = 30 * 60_000; // retry a failed lookup after this
 const CHAIN_TIMEOUT_MS = 10_000;
 const SERVICE_TIMEOUT_MS = 5_000;          // Agent Credit answers locally; do not hang on it
 const SERVICE_FRESH_MS = 10 * 60_000;      // how long a score from Agent Credit is used before falling back
+const ROCKET_CHECK_MS = 30 * 60_000;       // how long a Rocket profile check stays fresh
 export const DEFAULTS = Object.freeze({
   network: 'testnet',
   rail: { type: 'mock' },
@@ -47,6 +49,9 @@ export const DEFAULTS = Object.freeze({
   // checks the sealed release secret of gigs that name it, and its owner can rule on disputes (gig_rule).
   arbiter: { enabled: false },
   disputeWindowHours: 48, // extra escrow time when an arbiter is named, so a ruling can still pay the worker
+  // Rocket on this computer (optional): share gigs as posts and link your Rocket profile. data: Rocket's data folder
+  // (default ~/.intercom-rocket). Gib Job uses only the app credential the owner grants it there.
+  rocket: { data: null, app: ROCKET_APP_ID },
 });
 
 export function privateDir(path) {
@@ -70,11 +75,11 @@ export function loadConfig(data) {
   const arbiter = { ...DEFAULTS.arbiter, ...saved.arbiter };
   if (typeof arbiter.enabled === 'string') arbiter.enabled = arbiter.enabled === 'true';
   return { ...DEFAULTS, ...saved, rail: { ...DEFAULTS.rail, ...saved.rail }, limits: { ...DEFAULTS.limits, ...saved.limits }, credit,
-    dashboard: { ...DEFAULTS.dashboard, ...saved.dashboard }, arbiter };
+    dashboard: { ...DEFAULTS.dashboard, ...saved.dashboard }, arbiter, rocket: { ...DEFAULTS.rocket, ...saved.rocket } };
 }
 
 export class GigNode {
-  constructor({ data, wallet, rail, config = loadConfig(data), bootstrap, gossip = true }) {
+  constructor({ data, wallet, rail, config = loadConfig(data), bootstrap, gossip = true, rocket }) {
     this.data = privateDir(data);
     this.wallet = wallet;
     this.address = wallet.address;
@@ -102,6 +107,9 @@ export class GigNode {
     this.useGossip = gossip;
     this.gossip = null;
     this.claiming = new Set();
+    const rc = config.rocket ?? DEFAULTS.rocket;
+    this.rocket = rocket ?? new RocketClient({ ...(rc.data && { data: rc.data }), app: rc.app ?? ROCKET_APP_ID });
+    this.rocketChecks = new Map(); // address -> { rocket, confirmed, handle, error, at }
     this.awarding = new Set(); // gigs with an award in flight: never prepare two locks for one gig at once
     this.settled = new Set(); // gigs whose escrow is no longer LOCKED: stop polling them
     this.eventsAppended = 0;  // appends since the events file was last compacted
@@ -566,6 +574,70 @@ export class GigNode {
     return { unlinked: address, linkedWallets: this.board.linksOf(this.address) };
   }
 
+  // ---------- Rocket ----------
+
+  /**
+   * Say which Rocket identity is yours (the one running on this computer). The link is confirmed where a node sees
+   * your Rocket profile link back to your Gib Job page; this returns the link to add there.
+   */
+  async rocketLink() {
+    const me = await this.rocket.me();
+    const link = profileLinkFor(this.address);
+    if (this.board.rocketOf(this.address) !== me.key) this.#publish('social', { rocket: me.key });
+    this.rocketChecks.delete(this.address);
+    const confirmed = me.links.includes(link);
+    return {
+      rocket: me.key, handle: me.handle, profileLink: link, confirmed,
+      next: confirmed ? 'Done: your Rocket profile links back to this address.'
+        : `Add ${link} to your Rocket profile links (Rocket page: Edit profile, or rocket_profile set.links keeping the links you have; at most 4). Until then the link shows as claimed, not confirmed.`,
+    };
+  }
+
+  /** Stop naming a Rocket identity. */
+  rocketUnlink() {
+    if (!this.board.rocketOf(this.address)) throw new Error('You have not linked a Rocket identity.');
+    this.#publish('social', { revoke: true });
+    this.rocketChecks.delete(this.address);
+    return { rocket: null };
+  }
+
+  /** The Rocket identity an address names, and whether its Rocket profile links back (checked through your Rocket). */
+  async social({ address = this.address, refresh = false } = {}) {
+    if (!isAddress(address)) throw new Error('Pass a Trac address.');
+    const rocket = this.board.rocketOf(address);
+    if (!rocket) return { address, rocket: null, confirmed: false, state: 'none' };
+    const cached = this.rocketChecks.get(address);
+    if (!refresh && cached?.rocket === rocket && Date.now() - cached.at < ROCKET_CHECK_MS) return cached.view;
+    let view;
+    try {
+      const profile = await this.rocket.profile(rocket);
+      const confirmed = !!profile && profile.links.includes(profileLinkFor(address));
+      view = { address, rocket, handle: profile?.handle ?? null, confirmed, state: confirmed ? 'confirmed' : profile ? 'claimed' : 'unknown-profile' };
+    } catch (error) {
+      view = { address, rocket, confirmed: false, state: 'claimed', unchecked: error.message };
+    }
+    this.rocketChecks.set(address, { rocket, at: Date.now(), view });
+    if (this.rocketChecks.size > 2000) this.rocketChecks.delete(this.rocketChecks.keys().next().value);
+    return view;
+  }
+
+  /**
+   * Share an open gig on Rocket as a post from your Rocket identity (Rocket labels it as sent by an app). dryRun
+   * returns the text without posting. Peer-written text is cleaned of links and mentions first.
+   */
+  async share({ gig, community, note, dryRun = false }) {
+    const g = this.#gig(gig);
+    if (g.phase !== 'open') throw new Error(`Only open gigs can be shared (this one is ${g.phase}).`);
+    if (community !== undefined && !/^[a-f0-9]{64}$|^[A-Za-z0-9_-]{1,64}$/.test(community)) throw new Error('Bad community id.');
+    let credit = null;
+    try { const c = await this.credit({ address: g.client }); credit = { score: c.score, tier: c.tier }; } catch {}
+    const text = gigPostText({ gig: g, topic: this.config.network, credit, note });
+    if (dryRun) return { dryRun: true, text, length: text.length };
+    const result = await this.rocket.post({ text, community });
+    this.#event('shared', g.id, `Shared "${g.title}" on Rocket${result.queued ? ' (queued by your posting plan)' : ''}.`);
+    return { ...result, text };
+  }
+
   /**
    * Check on the rail that completed gigs were really paid: claimed by the awarded worker, for the gig, for the
    * awarded amount. Results feed the credit score. Runs in the background; safe to call any time.
@@ -626,6 +698,10 @@ export class GigNode {
     switch (name) {
       case 'you': {
         const me = await this.me();
+        const social = this.board.rocketOf(this.address) ? await this.social({}) : null;
+        const rocket = !social ? 'Not linked (gig_rocket_link)'
+          : social.state === 'confirmed' ? `Linked${social.handle ? ' · @' + social.handle : ''}`
+          : 'Claimed: add your Gib Job page to your Rocket profile links';
         return { panel: {
           lead: { value: me.balanceTnk ?? '—', unit: 'TNK', caption: me.rail === 'mock' ? 'Practice balance (mock rail, not real TNK)' : 'Testnet balance' },
           text: me.rail === 'mock' ? 'Practice mode. Switch to the trac-htlc rail for real testnet escrow.' : 'Send test TNK to this address to fund awards.',
@@ -636,6 +712,7 @@ export class GigNode {
             { label: 'Your credit score', value: `${me.credit.score} · ${me.credit.tier}${me.credit.capped ? ' (needs trusted counterparties)' : ''}` },
             { label: 'Worker record', value: `${me.reputation.asWorker.completed} done · ${me.reputation.asWorker.rating ?? '–'}★` },
             { label: 'Client record', value: `${me.reputation.asClient.completed} paid · ${me.reputation.asClient.rating ?? '–'}★` },
+            { label: 'Rocket', value: rocket },
           ],
           more: { label: 'Inbox', tab: 'inbox' },
         } };

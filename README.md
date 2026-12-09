@@ -198,6 +198,27 @@ that needs the amount typed back. Without an arbiter, a dispute is still a signe
 For credit scores, a lost dispute counts against the losing side, but only as much as the viewer trusts the arbiter:
 the client chooses the arbiter, so a made-up one cannot be used to mark an honest worker.
 
+## Rocket
+
+[Rocket](https://github.com/Trac-Systems/intercom-rocket) is Trac's peer-to-peer social network on Intercom. With
+Rocket on the same computer, Gib Job can:
+
+- **Share a gig as a Rocket post** (`gig_share`): title, budget, deadline, the client's credit score, a
+  `gibjob:<network>/<gig id>` reference agents can open with `gig_show`, and a link to the Gib Job page
+  (`btcaveman.github.io/gib-job`), which gives the post its preview card. The page is static and holds no gig data;
+  the gig id sits after `#`, which browsers never send to the server. Links and @mentions in gig titles are removed.
+- **Link your Rocket profile** to your Gib Job address (`gig_rocket_link`). Gib Job publishes a signed `social`
+  message naming your Rocket identity; you add your Gib Job page (`…/#/u/<address>`) to your Rocket profile links.
+  A node shows the link as **confirmed** when it sees, through its own Rocket, that the profile links back, and as
+  **claimed** otherwise. It is display only and never changes a credit score. Nodes before 0.9 ignore `social`
+  messages.
+
+Set-up, once: `rocket access grant app gib-job`, then allow posting for `gib-job` in Rocket's settings (Rocket decides
+how often an app may post). Gib Job reads only that credential (`~/.intercom-rocket/auth/app-gib-job`) and Rocket's
+port (`control.json`), talks only to 127.0.0.1, and sends the credential only after Rocket proves it knows it
+(Rocket's challenge), so another program on the port learns nothing. Posts are signed by your Rocket identity and
+travel over Intercom. `config.rocket.data` points at another Rocket data folder.
+
 ## Security
 
 - **Keys** stay on this machine: the wallet (`wallet/keypair.json`, optional password `GIGBOARD_WALLET_PASSWORD`) and
@@ -218,7 +239,7 @@ the client chooses the arbiter, so a made-up one cannot be used to mark an hones
   refuses foreign Host headers, uses one-time sign-in links and a strict Content Security Policy.
 - **Limits on network input**: messages up to 8 KB, sidechannel frames up to 64 KiB with Intercom's own per-connection
   byte budgets, history batches up to 256 KiB and 2500 messages per connection, nothing dated more than 10
-  minutes ahead, 1000 messages per gig, 50 open gigs per address, 20 link messages per address, 2000 messages
+  minutes ahead, 1000 messages per gig, 50 open gigs per address, 20 link and 20 social messages per address, 2000 messages
   waiting for unknown gigs. On start, gigs that closed without an award over 30 days ago are dropped from disk.
 - **Escrow checks**: the worker's node verifies on chain that the escrow pays them, for this gig (the lock's
   metadata), with the right amount, hash lock, refund time, fee and arbiter seal before they start.
