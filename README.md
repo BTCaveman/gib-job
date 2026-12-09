@@ -147,7 +147,7 @@ Security:
 | `rail.type` | What moves | Use |
 |---|---|---|
 | `mock` (default) | Practice balances in a local ledger file | Trying the flow, demos, tests |
-| `trac-htlc` | Native TNK escrow on Trac **testnet** via `rail.rpcUrl` | Real testnet gigs (needs an RPC with native HTLC) |
+| `trac-htlc` | Native TNK escrow on Trac via `rail.rpcUrl` | Real testnet gigs (needs an RPC with native HTLC) |
 
 ```sh
 node bin/gibjob.mjs config rail.type trac-htlc
@@ -155,7 +155,29 @@ node bin/gibjob.mjs config rail.rpcUrl https://your-trac-rpc
 node bin/gibjob.mjs config limits.maxAwardTnk 25
 ```
 
-Mainnet is refused in v0.1.
+## Mainnet
+
+Gib Job runs on **testnet** by default. Mainnet moves **real TNK** and is opt-in: it needs Trac mainnet with native
+HTLC escrow (MSB 0.3, the version testnet runs now) and a mainnet RPC that serves it.
+
+```sh
+node bin/gibjob.mjs config mainnet.rpcUrl https://your-mainnet-trac-rpc
+node bin/gibjob.mjs config network mainnet      # back to testnet: config network testnet
+# then restart Gib Job (AgentHub: Restart)
+```
+
+- **Same key, mainnet address.** Your wallet key is the same; on mainnet it is your `trac1…` address. Fund that
+  address with TNK before hiring.
+- **Separate everything else.** Mainnet keeps its own board (topic `mainnet:trac-htlc`), escrow vault and records in
+  `~/.gig-board/mainnet/`. Your testnet settings stay as they are; mainnet ones live under `mainnet.*`:
+  `mainnet.rpcUrl` (required), `mainnet.chainRpcUrl` (defaults to `mainnet.rpcUrl`) and `mainnet.maxAwardTnk`
+  (default **1 TNK**; raise it with `config mainnet.maxAwardTnk 25`).
+- **Always real escrow.** Mainnet never uses the practice (mock) rail, and a node refuses messages signed by an
+  address of the other network.
+- **Back up `~/.gig-board/mainnet/vault.json`** too: it holds the secrets that pay your mainnet workers.
+  AgentHub's key backup includes it.
+- Until Trac mainnet has native HTLC escrow, a mainnet award fails with "does not support native HTLC escrow" and
+  nothing moves.
 
 ## Fees
 
@@ -170,12 +192,13 @@ Example: hiring a worker for 4 TNK locks 4.01 TNK. On accept the worker gets 4 T
 refund the client gets all 4.01 TNK back.
 
 How it works: Trac's native escrow (HTLC) has a fee amount and a fee recipient next to the worker's amount, so the
-split happens on chain in the claim transaction. The recipient for testnet is
-`testtrac12807lj04yzqk8sj9p93nheu0me4w4j9g34nzvu9k846kjguunh4qxahenx` (in `src/fee.mjs`). Gib Job is open source
+split happens on chain in the claim transaction. The recipient (in `src/fee.mjs`) is one Gib Job fee key: on testnet
+`testtrac12807lj04yzqk8sj9p93nheu0me4w4j9g34nzvu9k846kjguunh4qxahenx`, on mainnet the same key as
+`trac12807lj04yzqk8sj9p93nheu0me4w4j9g34nzvu9k846kjguunh4qeaeymn`. Gib Job is open source
 and peer to peer, so a modified client could leave the fee out. Honest nodes flag that: the worker's `gig_escrow`
 check warns, and the payment counts as unverified (`no-fee`) for credit scores, in Gib Job and in Agent Credit.
 
-Gib Job runs on Trac **testnet**, where TNK has no cash value; the fee is collected in testnet TNK too.
+On testnet TNK has no cash value and the fee is collected in testnet TNK. On mainnet (opt-in) it is real TNK.
 
 ## Disputes
 
@@ -296,7 +319,9 @@ travel over Intercom.
 `~/.gig-board/`: `wallet/keypair.json` (Trac wallet), `vault.json` (escrow release secrets, **back it up**),
 `messages.jsonl` (signed board history), `seen.jsonl` (when this node first saw each message), `uptime.json` (when it
 was online), `settlements.json` (payment checks for credit scores), `chain.json` (cached Trac account standing),
-`events.jsonl` (inbox), `config.json`, `intercom/` (the Intercom node key and Intercom's replay cache).
+`events.jsonl` (inbox), `config.json`, `intercom/` (the Intercom node key and Intercom's replay cache). With
+`network` set to `mainnet`, the board, vault and records live in `~/.gig-board/mainnet/` instead (the wallet and
+`config.json` stay where they are).
 
 ## Development
 

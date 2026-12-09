@@ -1,5 +1,5 @@
 // Native Trac HTLC rail, over a Trac Network (MSB) HTTP RPC endpoint.
-// The wallet signs locally; the RPC node only relays signed operations. Mainnet is refused in v0.1.
+// The wallet signs locally; the RPC node only relays signed operations.
 import { createConfig, ENV } from 'trac-msb/src/config/env.js';
 import { applyStateMessageFactory } from 'trac-msb/src/messages/state/applyStateMessageFactory.js';
 import { bigIntTo16ByteBuffer } from 'trac-msb/src/utils/amountSerialization.js';
@@ -8,18 +8,24 @@ import { normalizeDecodedPayloadForJson } from 'trac-msb/src/utils/normalizers.j
 import { setTimeout as delay } from 'node:timers/promises';
 import { units, tnk } from '../board.mjs';
 import { normalizeRpcUrl, rpcFetch, rpcErrorReason } from '../rpc.mjs';
+import { tracConfig } from '../network.mjs';
 
 const MAINNET_ID = createConfig(ENV.MAINNET).networkId;
 
-// Testnet signing config. A custom networkId (e.g. a private Challenge network, 0x4c42) keeps
-// testnet addresses but signs for that network. Mainnet is refused.
-export function htlcConfig({ networkId } = {}) {
-  const config = createConfig(ENV.TESTNET1);
+// Signing config for the node's network. Testnet by default; a custom networkId (e.g. a private Challenge network,
+// 0x4c42) keeps testnet addresses but signs for that network, and can never be mainnet's. Mainnet (real TNK) only
+// when the user set network "mainnet", and then always with mainnet's own network ID.
+export function htlcConfig({ network = 'testnet', networkId } = {}) {
+  const config = tracConfig(network);
+  if (network === 'mainnet') {
+    if (networkId !== undefined && networkId !== MAINNET_ID) throw new Error('rail.networkId cannot be changed on mainnet.');
+    return config;
+  }
   if (networkId !== undefined) {
     if (!Number.isSafeInteger(networkId) || networkId < 0 || networkId > 0xffffffff) throw new Error('rail.networkId must be an integer.');
     Object.defineProperty(config, 'networkId', { value: networkId });
   }
-  if (config.networkId === MAINNET_ID) throw new Error('Gib Job v0.1 runs on testnet only. Mainnet is refused.');
+  if (config.networkId === MAINNET_ID) throw new Error('On testnet, rail.networkId cannot be mainnet\'s. Set network to "mainnet" instead.');
   return config;
 }
 

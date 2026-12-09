@@ -24,8 +24,13 @@ test('mock rail: refund only at/after the refund epoch, claim only before it', a
   assert.equal((await rail.get(lockId)).status, 'REFUNDED');
 });
 
-test('htlc rail refuses mainnet', () => {
-  assert.throws(() => htlcConfig({ networkId: 918 }), /Mainnet is refused/);
+test('htlc rail: testnet can never sign for mainnet; mainnet only when chosen, with its own network ID', () => {
+  assert.throws(() => htlcConfig({ networkId: 918 }), /cannot be mainnet/);
+  assert.equal(htlcConfig().networkId, 919);
+  assert.equal(htlcConfig({ network: 'mainnet' }).networkId, 918);
+  assert.equal(htlcConfig({ network: 'mainnet' }).addressPrefix, 'trac');
+  assert.throws(() => htlcConfig({ network: 'mainnet', networkId: 0x4c42 }), /cannot be changed on mainnet/);
+  assert.throws(() => htlcConfig({ network: 'devnet' }), /testnet" or "mainnet/);
 });
 
 test('htlc rail builds signed MSB lock and claim operations and reads escrow state', async () => {

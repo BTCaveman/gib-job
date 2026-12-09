@@ -29,11 +29,18 @@ export function buildRail(config, wallet) {
   if (rail.type === 'mock') {
     return new MockRail({ ledgerFile: rail.ledgerFile ?? join(data, 'mock-ledger.json'), address: wallet.address, epochMs: rail.epochMs });
   }
+  if (config.network === 'mainnet' && rail.type !== 'trac-htlc') throw new Error('Mainnet runs only on the trac-htlc rail.');
   if (rail.type === 'trac-htlc') {
-    return new HtlcRail({ rpcUrl: rail.rpcUrl, wallet, config: htlcConfig({ networkId: rail.networkId }), epochMs: rail.epochMs });
+    if (config.network === 'mainnet' && !rail.rpcUrl) {
+      throw new Error('Mainnet needs a mainnet Trac RPC with native HTLC escrow: gibjob config mainnet.rpcUrl <url>');
+    }
+    return new HtlcRail({ rpcUrl: rail.rpcUrl, wallet, config: htlcConfig({ network: config.network, networkId: rail.networkId }), epochMs: rail.epochMs });
   }
   throw new Error(`Unknown rail type "${rail.type}". Use "mock" or "trac-htlc".`);
 }
+
+/** Where a network's board, vault and records live: the data folder for testnet, data/mainnet for mainnet. */
+const nodeData = config => (config.network === 'mainnet' ? join(data, 'mainnet') : data);
 
 async function isRunning() {
   const control = readControl(data);
@@ -48,10 +55,11 @@ async function start() {
   privateDir(data);
   if (await isRunning()) throw new Error('Gib Job is already running for this data folder.');
   const config = loadConfig(data);
-  const { wallet, created } = await ensureWallet(data);
+  const { wallet, created } = await ensureWallet(data, { network: config.network });
   if (created) console.log(`Created a new Trac wallet: ${wallet.address}`);
   const rail = buildRail(config, wallet);
-  const node = new GigNode({ data, wallet, rail, config: { ...config, network: `${config.network}:${rail.name}` } });
+  // Each network keeps its own board, escrow vault and records; the wallet key is shared (testtrac1… / trac1…).
+  const node = new GigNode({ data: nodeData(config), wallet, rail, config: { ...config, network: `${config.network}:${rail.name}` } });
   await node.start();
   let control;
   let dashboard;
@@ -92,8 +100,9 @@ async function start() {
 async function status() {
   const running = await isRunning();
   if (!running) {
-    const address = existsSync(walletFile(data)) ? (await loadWallet(data).catch(() => null))?.address : null;
-    return { running: false, version: VERSION, data, address, rail: loadConfig(data).rail.type };
+    const config = loadConfig(data);
+    const address = existsSync(walletFile(data)) ? (await loadWallet(data, { network: config.network }).catch(() => null))?.address : null;
+    return { running: false, version: VERSION, data, network: config.network, address, rail: config.rail.type };
   }
   const me = await callControl(data, 'me');
   return { running: true, version: VERSION, data, ...me };
@@ -128,8 +137,9 @@ async function main() {
     case 'key': {
       if (sub !== 'info') throw new Error('Usage: gibjob key info [--file PATH]');
       const file = flag('file');
-      const wallet = await loadWallet(data, file ? { file: existsSync(join(file, 'keypair.json')) ? join(file, 'keypair.json') : file } : {});
-      return out({ address: wallet.address, note: 'Trac testnet wallet: your Gib Job identity and escrow payer/payee.' });
+      const { network } = loadConfig(data);
+      const wallet = await loadWallet(data, { network, ...(file && { file: existsSync(join(file, 'keypair.json')) ? join(file, 'keypair.json') : file }) });
+      return out({ address: wallet.address, network, note: `Trac ${network} wallet: your Gib Job identity and escrow payer/payee.` });
     }
     case 'config': {
       privateDir(data);
@@ -157,7 +167,7 @@ async function main() {
       // address. The other wallet's key is used here only to sign the proof; it is never stored or sent.
       const file = flag('keyfile');
       if (!file) throw new Error('Usage: gibjob link --keyfile PATH/keypair.json   (password in GIGBOARD_LINK_PASSWORD if the file has one)');
-      const other = await loadOtherWallet(file, process.env.GIGBOARD_LINK_PASSWORD ?? '');
+      const other = await loadOtherWallet(file, process.env.GIGBOARD_LINK_PASSWORD ?? '', { network: loadConfig(data).network });
       const me = await callControl(data, 'me');
       if (other.address === me.address) throw new Error('That is your Gib Job wallet itself.');
       return out(await callControl(data, 'link', { address: other.address, proof: signLinkProof(other, me.address) }));

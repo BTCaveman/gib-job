@@ -46,7 +46,8 @@ test('fee math: 0.25% rounded down, never zero, recipient by network', () => {
   assert.equal(feeUnits(1n), 1n, 'a tiny price still pays one base unit');
   assert.equal(feeUnits(0n), 0n);
   assert.equal(feeRecipientFor('testtrac1qqqq'), FEE_ADDRESS);
-  assert.equal(feeRecipientFor('trac1qqqq'), null, 'no mainnet recipient yet');
+  assert.equal(feeRecipientFor('trac1qqqq'), FEE_RECIPIENTS.trac, 'mainnet has its own recipient');
+  assert.equal(feeRecipientFor('bitcoin1qqqq'), null, 'an unknown network has none');
 });
 
 test('award locks price plus fee; on accept the worker gets the full price and the fee goes to Gib Job', async t => {

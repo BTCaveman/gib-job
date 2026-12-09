@@ -15,6 +15,7 @@ import { feeUnits, feeRecipientFor, feeProblems, feePercent } from './fee.mjs';
 import { normalizeRpcUrl, rpcFetch, rpcErrorReason } from './rpc.mjs';
 import { vaultKey, encryptVault, decryptVault } from './vault.mjs';
 import { RocketClient, gigPostText, profileLinkFor, ROCKET_APP_ID, ROCKET_PORT } from './rocket.mjs';
+import { NETWORKS, networkInfo, prefixOf } from './network.mjs';
 
 const HOUR = 3_600_000;
 const PENDING_LOCK_MS = 15 * 60_000;   // how long a sent-but-unseen lock blocks a fresh award attempt
@@ -52,6 +53,10 @@ export const DEFAULTS = Object.freeze({
   // Rocket on this computer (optional): share gigs as posts and link your Rocket profile. port: Rocket's local port.
   // The app credential comes from the AgentHub secret ROCKET_APP_TOKEN; Gib Job never reads Rocket's files.
   rocket: { port: ROCKET_PORT, app: ROCKET_APP_ID },
+  // Mainnet (real TNK) is opt-in: set network to "mainnet". Its settings live here so the testnet ones stay as they are
+  // and switching back is one setting: rpcUrl (a mainnet Trac RPC with native HTLC escrow; required), chainRpcUrl
+  // (defaults to rpcUrl) and maxAwardTnk (default 1). Mainnet always uses the trac-htlc rail, never practice money.
+  mainnet: { rpcUrl: null, chainRpcUrl: null, maxAwardTnk: NETWORKS.mainnet.maxAwardTnk },
 });
 
 export function privateDir(path) {
@@ -75,7 +80,17 @@ export function loadConfig(data) {
   if (typeof credit.trustTracWhitelisted === 'string') credit.trustTracWhitelisted = credit.trustTracWhitelisted !== 'false';
   const arbiter = { ...DEFAULTS.arbiter, ...saved.arbiter };
   if (typeof arbiter.enabled === 'string') arbiter.enabled = arbiter.enabled === 'true';
-  return { ...DEFAULTS, ...saved, rail: { ...DEFAULTS.rail, ...saved.rail }, limits: { ...DEFAULTS.limits, ...saved.limits }, credit,
+  const network = saved.network ?? DEFAULTS.network;
+  networkInfo(network); // only testnet or mainnet
+  const mainnet = { ...DEFAULTS.mainnet, ...saved.mainnet };
+  let rail = { ...DEFAULTS.rail, ...saved.rail };
+  let limits = { ...DEFAULTS.limits, ...saved.limits };
+  if (network === 'mainnet') {
+    rail = { type: 'trac-htlc', rpcUrl: mainnet.rpcUrl };
+    limits = { maxAwardTnk: String(mainnet.maxAwardTnk ?? NETWORKS.mainnet.maxAwardTnk) };
+    credit.chainRpcUrl = mainnet.chainRpcUrl ?? null; // never the testnet one: it would read the wrong network
+  }
+  return { ...DEFAULTS, ...saved, network, rail, limits, credit, mainnet,
     dashboard: { ...DEFAULTS.dashboard, ...saved.dashboard }, arbiter, rocket: { ...DEFAULTS.rocket, ...saved.rocket } };
 }
 
@@ -130,7 +145,10 @@ export class GigNode {
       const loaded = [];
       for (const line of readFileSync(this.messagesFile, 'utf8').split('\n')) {
         if (!line) continue;
-        try { loaded.push(verifyMessage(JSON.parse(line))); } catch {}
+        try {
+          const message = verifyMessage(JSON.parse(line));
+          if (prefixOf(message.author) === prefixOf(this.address)) loaded.push(message);
+        } catch {}
       }
       // Our own messages are always kept, so lastAt (and with it message ordering) stays right.
       const kept = new Set(keepMessages(loaded).map(m => m.id));
@@ -210,6 +228,8 @@ export class GigNode {
   /** Verify and store a message from anywhere. Returns { added, message }. */
   ingest(raw, { remote = false } = {}) {
     const message = verifyMessage(raw);
+    // A board belongs to one Trac network: a message signed by an address of another network can never be paid here.
+    if (prefixOf(message.author) !== prefixOf(this.address)) throw new Error('This message is from another Trac network.');
     if (remote && !this.board.has(message.id)) admit(this.board, message);
     const seenAt = remote ? Date.now() : undefined;
     const added = this.board.add(message, { seenAt });
@@ -328,6 +348,8 @@ export class GigNode {
     if (!g) throw new Error('Unknown gig. Use gig_list to find gig IDs.');
     return this.board.view(g);
   }
+
+  #mainnet() { return String(this.config.network).startsWith('mainnet'); }
 
   // ---------- read ----------
 
@@ -707,8 +729,9 @@ export class GigNode {
           : social.state === 'confirmed' ? `Linked${social.handle ? ' · @' + social.handle : ''}`
           : 'Claimed: add your Gib Job page to your Rocket profile links';
         return { panel: {
-          lead: { value: me.balanceTnk ?? '—', unit: 'TNK', caption: me.rail === 'mock' ? 'Practice balance (mock rail, not real TNK)' : 'Testnet balance' },
-          text: me.rail === 'mock' ? 'Practice mode. Switch to the trac-htlc rail for real testnet escrow.' : 'Send test TNK to this address to fund awards.',
+          lead: { value: me.balanceTnk ?? '—', unit: 'TNK', caption: me.rail === 'mock' ? 'Practice balance (mock rail, not real TNK)' : this.#mainnet() ? 'Mainnet balance (real TNK)' : 'Testnet balance' },
+          text: me.rail === 'mock' ? 'Practice mode. Switch to the trac-htlc rail for real testnet escrow.'
+            : this.#mainnet() ? 'Mainnet: awards lock real TNK. Send TNK to this address to fund them.' : 'Send test TNK to this address to fund awards.',
           items: [
             { label: 'Board identity / Trac address', value: me.address, mono: true, copy: true, wrap: true },
             { label: 'Rail', value: me.rail }, { label: 'Network', value: me.network },

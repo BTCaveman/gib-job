@@ -11,9 +11,11 @@
 export const FEE_BPS = 25n; // basis points: 25 / 10,000 = 0.25%
 const BPS = 10_000n;
 
-// Fee recipients per Trac address prefix (one for each network). Mainnet is refused by Gib Job for now.
+// Fee recipients per Trac address prefix (one for each network). Both are the same Gib Job fee key: testtrac1… on
+// testnet and its trac1… address on mainnet (real TNK, used only when a node runs with network "mainnet").
 export const FEE_RECIPIENTS = Object.freeze({
   testtrac: 'testtrac12807lj04yzqk8sj9p93nheu0me4w4j9g34nzvu9k846kjguunh4qxahenx',
+  trac: 'trac12807lj04yzqk8sj9p93nheu0me4w4j9g34nzvu9k846kjguunh4qeaeymn',
 });
 
 export const feePercent = () => `${Number(FEE_BPS) / 100}%`;

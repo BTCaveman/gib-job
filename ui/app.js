@@ -38,6 +38,7 @@ const toggleSave = id => {
   toast(saved(id) ? 'Saved for later' : 'Removed from saved');
 };
 const practice = () => me()?.rail === 'mock';
+const mainnet = () => String(me()?.network ?? '').startsWith('mainnet'); // real TNK
 const lowTrust = g => (prefs().warnBelow ?? 0) > 0 && g.clientCredit && g.clientCredit.score < prefs().warnBelow;
 const unread = () => (cache.o?.inbox ?? []).filter(e => e.at > (prefs().inboxSeen ?? 0) && !(prefs().mutedKinds ?? []).includes(e.kind)).length;
 /** Append children, skipping empty ones (the DOM's own append() would print "null"). */
@@ -166,7 +167,8 @@ async function gigPage(page, id) {
       h('div', { class: 'gig-price' }, price(g.award?.amount ?? g.budget), h('small', { text: g.award ? 'agreed price' : 'budget' }),
         btn(saved(g.id) ? '★ Saved' : '☆ Save', () => toggleSave(g.id), { kind: 'sm' }))),
     stepper(g),
-    practice() ? h('p', { class: 'practice', text: 'Practice mode: amounts are play money, not real TNK.' }) : null,
+    practice() ? h('p', { class: 'practice', text: 'Practice mode: amounts are play money, not real TNK.' })
+      : mainnet() ? h('p', { class: 'practice', text: 'Mainnet: amounts are real TNK.' }) : null,
     nextStep(g, you),
     h('div', { class: 'two' },
       panel('What needs doing', h('p', { class: 'brief', text: g.brief }), { cls: 'main-col' }),
@@ -320,7 +322,7 @@ async function withdrawFlow(g) {
 /** Money: the owner types the exact amount; the server checks it against what the action would move. */
 function amountField(amount) {
   const input = h('input', { type: 'text', inputMode: 'decimal', placeholder: String(amount), class: 'mono amount-input', autocomplete: 'off', 'aria-label': `Type ${amount} to confirm` });
-  return { input, el: field(`To confirm, type ${amount}`, input, practice() ? 'Practice mode: this is play money.' : 'This is testnet TNK.') };
+  return { input, el: field(`To confirm, type ${amount}`, input, practice() ? 'Practice mode: this is play money.' : mainnet() ? 'This is real TNK on Trac mainnet.' : 'This is testnet TNK.') };
 }
 async function moneyFlow(method, g) {
   const accept = method === 'accept';
@@ -554,7 +556,7 @@ async function todayPage(page) {
     h('section', { class: 'welcome' },
       h('div', null, h('h2', { text: `${greeting()}!` }), h('p', { text: items.length ? `You have ${items.length} thing${items.length === 1 ? '' : 's'} to do.` : 'You’re all caught up.' })),
       h('div', { class: 'welcome-stats' },
-        h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), h('small', { text: m.railError ? 'Can’t reach the Trac node right now' : practice() ? 'practice money' : 'testnet TNK, no cash value', ...(m.railError && { title: m.railError }) })),
+        h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), h('small', { text: m.railError ? 'Can’t reach the Trac node right now' : practice() ? 'practice money' : mainnet() ? 'real TNK (mainnet)' : 'testnet TNK, no cash value', ...(m.railError && { title: m.railError }) })),
         h('div', { class: 'wstat' }, h('span', { text: 'Your trust score' }), h('strong', { text: String(m.credit?.score ?? '—') }), h('small', { text: TRUST[m.credit?.tier] ?? '' })),
         h('div', { class: 'wstat' }, h('span', { text: 'Earned' }), h('strong', { text: fmt.num(r.asWorker.earnedTnk) + ' TNK' }), h('small', { text: `${r.asWorker.completed} gig${r.asWorker.completed === 1 ? '' : 's'} done` })))));
   widgets(page, 'today', [
@@ -804,7 +806,7 @@ boot({
       row('Hide these updates', 'They still show when you pick them on the Updates page.', h('div', { class: 'toolbar' }, Object.entries(KIND).map(([k, [l]]) =>
         h('label', { class: 'toolbar small' }, h('input', { type: 'checkbox', checked: (p.mutedKinds ?? []).includes(k), onchange: e => setPref('mutedKinds', e.target.checked ? [...(p.mutedKinds ?? []), k] : (p.mutedKinds ?? []).filter(x => x !== k)) }), l)))),
       h('div', { class: 'field' }, h('label', { text: 'How your board is set up' }), h('p', { class: 'hint', text: 'Change these with gibjob config, then restart Gib Job from AgentHub.' }), h('dl', { class: 'facts' },
-        h('dt', { text: 'Money' }), h('dd', { text: s.rail === 'mock' ? 'Practice (play money)' : 'Trac testnet escrow' }),
+        h('dt', { text: 'Money' }), h('dd', { text: s.rail === 'mock' ? 'Practice (play money)' : String(s.network).startsWith('mainnet') ? 'Trac mainnet escrow (real TNK)' : 'Trac testnet escrow' }),
         h('dt', { text: 'Largest hire' }), h('dd', { text: fmt.tnk(s.limits?.maxAwardTnk) }),
         h('dt', { text: 'Review time after delivery' }), h('dd', { text: `${s.reviewWindowHours} hours` }),
         h('dt', { text: 'Lowest worker trust you hire' }), h('dd', { text: s.credit.minWorkerScore ? String(s.credit.minWorkerScore) : 'No limit' }),
