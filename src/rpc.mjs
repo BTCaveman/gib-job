@@ -1,4 +1,4 @@
-// Guarded access to a Trac Network (MSB) RPC endpoint. Keep gig-board/src/rpc.mjs and
+// Guarded access to a Trac Network (MSB) RPC endpoint. Keep gib-job/src/rpc.mjs and
 // agent-credit/src/vendor/rpc.mjs identical.
 //
 // The RPC URL is operator-set but points at a node that relays signed operations, so it is treated carefully:

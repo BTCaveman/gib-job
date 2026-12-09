@@ -72,6 +72,7 @@ export function loadConfig(data) {
   const credit = { ...DEFAULTS.credit, ...saved.credit };
   // The CLI stores values as strings; accept a comma-separated anchor list.
   if (typeof credit.anchors === 'string') credit.anchors = credit.anchors.split(',').map(a => a.trim()).filter(Boolean);
+  if (typeof credit.trustTracWhitelisted === 'string') credit.trustTracWhitelisted = credit.trustTracWhitelisted !== 'false';
   const arbiter = { ...DEFAULTS.arbiter, ...saved.arbiter };
   if (typeof arbiter.enabled === 'string') arbiter.enabled = arbiter.enabled === 'true';
   return { ...DEFAULTS, ...saved, rail: { ...DEFAULTS.rail, ...saved.rail }, limits: { ...DEFAULTS.limits, ...saved.limits }, credit,
@@ -96,6 +97,8 @@ export class GigNode {
     this.vault = existsSync(this.vaultFile) ? decryptVault(JSON.parse(readFileSync(this.vaultFile, 'utf8')), this.vaultKey) : {};
     this.settlementsFile = join(data, 'settlements.json');
     this.settlements = existsSync(this.settlementsFile) ? JSON.parse(readFileSync(this.settlementsFile, 'utf8')) : {};
+    this.refundsFile = join(data, 'refunds.json'); // gig -> { at, tx, refundedTnk }: award escrows this client took back
+    this.refunds = existsSync(this.refundsFile) ? JSON.parse(readFileSync(this.refundsFile, 'utf8')) : {};
     this.settlementsVersion = 0; // bumps whenever settlements or chain data change, to refresh credit scores
     this.remoteScores = new Map(); // address -> { brief, at } from Agent Credit
     this.service = { ok: null, error: null, checkedAt: null };
@@ -356,6 +359,7 @@ export class GigNode {
       clientCredit: this.#creditBrief(g.client),
       bids: g.bids.map(b => ({ ...b, credit: this.#creditBrief(b.worker) })),
       ...(g.state === 'completed' && { payment: this.settlements[gig] ?? { status: 'unchecked' } }),
+      ...(g.award && this.refunds[gig]?.lockId === g.award.lockId && { refunded: { at: this.refunds[gig].at, tx: this.refunds[gig].tx } }),
     };
     delete view.bidHistory;
     if (view.accept) view.accept = { ...view.accept, preimage: undefined, released: true };
@@ -1015,11 +1019,31 @@ export class GigNode {
     return { ...summary(this.#gig(gig), this.address), paidTnk: g.award.amount, claimTx: tx ?? null, alreadyClaimed: !tx };
   }
 
+  // Earlier locks for this gig that never became the award (kept aside so they stay refundable).
+  #staleLocks(gig, g) {
+    return (this.vault.stale ?? []).filter(s => s.gig === gig && s.lockId && s.lockId !== g.award?.lockId);
+  }
+
+  /**
+   * What a refund would return, without moving anything: the award lock (price plus the platform fee that rode with
+   * it) and any earlier stale lock for this gig. The amount the user approves for gig_refund.
+   */
+  refundQuote({ gig }) {
+    const g = this.#gig(gig);
+    if (g.client !== this.address) throw new Error('Only the client can refund.');
+    const lockUnits = (amount, feeTnk) => units(amount) + (feeTnk !== undefined ? units(feeTnk) : feeRecipientFor(this.address) ? feeUnits(units(amount)) : 0n);
+    const locks = [];
+    if (g.award) locks.push({ lockId: g.award.lockId, totalTnk: tnk(lockUnits(g.award.amount, this.vault[gig]?.lockId === g.award.lockId ? this.vault[gig].feeTnk : undefined)) });
+    for (const s of this.#staleLocks(gig, g)) locks.push({ lockId: s.lockId, totalTnk: tnk(lockUnits(s.amount ?? '0', s.feeTnk)), stale: true });
+    if (!locks.length) throw new Error('Nothing was locked for this gig.');
+    return { gig, refundTnk: tnk(locks.reduce((sum, l) => sum + units(l.totalTnk), 0n)), locks };
+  }
+
   /** MONEY: take the escrow back after the refund epoch. Refunds the award lock and any earlier lock kept as stale. */
   async refund({ gig }) {
     const g = this.#gig(gig);
     if (g.client !== this.address) throw new Error('Only the client can refund.');
-    const staleForGig = (this.vault.stale ?? []).filter(s => s.gig === gig && s.lockId && s.lockId !== g.award?.lockId);
+    const staleForGig = this.#staleLocks(gig, g);
     if (!g.award && staleForGig.length === 0) throw new Error('Nothing was locked for this gig.');
     const refundLock = async lockId => {
       const r = await this.rail.refund({ lockId });
@@ -1034,6 +1058,9 @@ export class GigNode {
       tx = r.tx;
       this.settled.add(gig);
       refundedUnits += units(g.award.amount) + r.feeBack;
+      // The board has no refund message, so remember it here: the gig view then shows the escrow as returned.
+      this.refunds[gig] = { lockId: g.award.lockId, at: Date.now(), tx: r.tx };
+      writeJsonPrivate(this.refundsFile, this.refunds);
     }
     // Also return any earlier lock for this gig kept aside as stale, so no submitted escrow is left unrefundable.
     const staleLocks = [];

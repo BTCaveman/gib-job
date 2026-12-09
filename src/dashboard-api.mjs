@@ -3,7 +3,7 @@
 // (confirmTnk), checked against what the call would move, the same rule the MCP tools follow.
 import { checkConsent } from './consent.mjs';
 
-const READ = ['me', 'list', 'get', 'inbox', 'reputation', 'credit', 'odds', 'awardQuote', 'escrow'];
+const READ = ['me', 'list', 'get', 'inbox', 'reputation', 'credit', 'odds', 'awardQuote', 'refundQuote', 'escrow'];
 const WRITE = ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'review', 'unlink', 'dispute', 'answer'];
 const MONEY = ['award', 'accept', 'refund', 'rule'];
 

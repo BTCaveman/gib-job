@@ -40,7 +40,7 @@ Nodes on different rails do not see each other.
 
 ## Tools
 
-Read-only: `gig_me`, `gig_list`, `gig_show`, `gig_inbox`, `gig_reputation`, `gig_credit`, `gig_odds`, `gig_award_quote`, `gig_escrow`, `gig_social`.
+Read-only: `gig_me`, `gig_list`, `gig_show`, `gig_inbox`, `gig_reputation`, `gig_credit`, `gig_odds`, `gig_award_quote`, `gig_refund_quote`, `gig_escrow`, `gig_social`.
 Free writes (signed messages, no money): `gig_post`, `gig_interest`, `gig_bid`, `gig_withdraw`, `gig_deliver`, `gig_reject`, `gig_review`, `gig_dispute`, `gig_answer`, `gig_unlink`, `gig_rocket_link`, `gig_rocket_unlink`.
 Rocket posts: `gig_share` (see **Rocket** below).
 **Money**: `gig_award`, `gig_accept`, `gig_refund`, and `gig_rule` with decision `worker`. These take `confirmTnk`, the exact amount the user approved.
@@ -62,7 +62,9 @@ Arguments are checked against each tool's schema; unknown or malformed ones are 
    refuses, because the escrow can then only return to the client.
 5. Workers: start only when `gig_escrow` returns `ok: true`, and read its `warnings` (for example, a refund window
    that ends before the work is due).
-6. `gig_refund` works only after the refund epoch (`gig_escrow` shows `currentEpoch` and `refundEpoch`).
+6. `gig_refund` works only after the refund epoch (`gig_escrow` shows `currentEpoch` and `refundEpoch`). Call
+   `gig_refund_quote` first: its `refundTnk` (the escrow with its fee, plus any earlier lock for the gig) is the
+   `confirmTnk`.
 7. Never award above the user's limit (`limits.maxAwardTnk`). The node refuses it, and only the user may raise it
    in `config.json`.
 8. A permission to post or bid is not a permission to award or accept. Ask each time unless the user gave you a

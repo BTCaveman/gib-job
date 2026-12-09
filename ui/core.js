@@ -567,7 +567,9 @@ function nav() {
   }));
 }
 
+let renders = 0; // only the newest render may show: a slow page that finishes after you moved on is dropped
 async function render() {
+  const mine = ++renders;
   const routes = [...app.routes, { id: 'settings', label: app.settingsLabel ?? 'Personalize', render: settingsPage, narrow: true }];
   const route = routes.find(r => r.id === state.route) ?? routes[0];
   const where = route.id + '/' + (state.arg ?? '');
@@ -589,6 +591,7 @@ async function render() {
     page.replaceChildren(h('div', { class: 'note bad', text: e.message }));
     state.live = 'err';
   }
+  if (mine !== renders) return;
   els.page.replaceWith(page);
   els.page = page;
   scrollTo(0, moved ? 0 : scroll); // a new page starts at the top; a live refresh keeps your place

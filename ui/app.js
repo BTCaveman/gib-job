@@ -160,7 +160,7 @@ async function gigPage(page, id) {
   put(page,
     h('a', { class: 'back', href: back[0], text: back[1] }),
     h('div', { class: 'gig-head' },
-      h('div', { class: 'grow' }, h('div', { class: 'row-wrap' }, status(g.phase), g.you !== 'viewer' ? h('span', { class: 'role', text: ROLE[g.you] }) : null),
+      h('div', { class: 'grow' }, h('div', { class: 'row-wrap' }, g.refunded ? h('span', { class: 'status s-closed', text: 'Payment returned' }) : status(g.phase), g.you !== 'viewer' ? h('span', { class: 'role', text: ROLE[g.you] }) : null),
         h('h2', { class: 'gig-title', text: g.title }),
         h('div', { class: 'gig-tags' }, (g.tags ?? []).map(tag))),
       h('div', { class: 'gig-price' }, price(g.award?.amount ?? g.budget), h('small', { text: g.award ? 'agreed price' : 'budget' }),
@@ -195,6 +195,7 @@ function nextStep(g, you) {
     h('div', { class: 'next-text' }, h('span', { class: 'next-label', text: tone === 'done' || tone === 'closed' ? 'Status' : 'What happens next' }), h('h3', { text: title }), text ? h('p', null, text) : null),
     actions.length ? h('div', { class: 'next-actions' }, actions) : null);
   if (g.you === 'client') {
+    if (g.refunded) return box('closed', 'You took the payment back', h('span', null, 'The locked payment went back to you ', fmt.time(g.refunded.at), '.'));
     if (p === 'open' && !g.bids?.length) return box('wait', 'Waiting for offers', 'People can make offers until ' + new Date(g.expiresAt).toLocaleString() + '. You’ll see them here and in Updates.',
       [btn('Withdraw gig', () => withdrawFlow(g), { kind: 'ghost' })]);
     if (p === 'open') return box('act', `Choose who to hire (${g.bids.length} offer${g.bids.length === 1 ? '' : 's'})`, 'Compare the offers below. Hiring locks the payment safely until you accept the work.',
@@ -322,9 +323,13 @@ function amountField(amount) {
   return { input, el: field(`To confirm, type ${amount}`, input, practice() ? 'Practice mode: this is play money.' : 'This is testnet TNK.') };
 }
 async function moneyFlow(method, g) {
-  const amount = g.award.amount;
-  const c = amountField(amount);
   const accept = method === 'accept';
+  let amount = g.award.amount;
+  // A refund returns the escrow with its 0.25% fee (and any earlier lock for this gig): ask the app for the exact sum.
+  if (!accept) {
+    try { amount = (await api('refundQuote', { gig: g.id })).refundTnk; } catch (e) { return toast(e.message, 'bad'); }
+  }
+  const c = amountField(amount);
   const done = await modal(accept ? 'Accept the work and pay' : 'Take the payment back', h('div', { class: 'form' },
     h('div', { class: 'money-summary' }, h('span', { text: accept ? 'You pay' : 'You get back' }), price(amount),
       h('span', null, accept ? 'to ' : 'from the locked payment for ', h('strong', { text: nameOf(g.award.worker) }))),
@@ -549,7 +554,7 @@ async function todayPage(page) {
     h('section', { class: 'welcome' },
       h('div', null, h('h2', { text: `${greeting()}!` }), h('p', { text: items.length ? `You have ${items.length} thing${items.length === 1 ? '' : 's'} to do.` : 'You’re all caught up.' })),
       h('div', { class: 'welcome-stats' },
-        h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), h('small', { text: practice() ? 'practice money' : 'testnet TNK, no cash value' })),
+        h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), h('small', { text: m.railError ? 'Can’t reach the Trac node right now' : practice() ? 'practice money' : 'testnet TNK, no cash value', ...(m.railError && { title: m.railError }) })),
         h('div', { class: 'wstat' }, h('span', { text: 'Your trust score' }), h('strong', { text: String(m.credit?.score ?? '—') }), h('small', { text: TRUST[m.credit?.tier] ?? '' })),
         h('div', { class: 'wstat' }, h('span', { text: 'Earned' }), h('strong', { text: fmt.num(r.asWorker.earnedTnk) + ' TNK' }), h('small', { text: `${r.asWorker.completed} gig${r.asWorker.completed === 1 ? '' : 's'} done` })))));
   widgets(page, 'today', [

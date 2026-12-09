@@ -1,7 +1,6 @@
 // Money consent: the caller must pass the exact TNK amount the user approved (confirmTnk), checked against what the
 // call would really move, shown as the full cost. Shared by the MCP tools and the owner dashboard.
-import { units, tnk } from './board.mjs';
-import { feeUnits, feeRecipientFor } from './fee.mjs';
+import { units } from './board.mjs';
 
 const sameAmount = (a, b) => {
   try { return units(String(a)) === units(String(b)); } catch { return false; }
@@ -17,16 +16,12 @@ export async function checkConsent(call, method, args) {
     // The full cost: the escrow (price + platform fee) plus the network fee to send the lock.
     const quote = await call('awardQuote', { gig: args.gig, bid: args.bid, ...(args.arbiter !== undefined && { arbiter: args.arbiter }) });
     expected = quote.grandTotalTnk ?? quote.totalTnk;
+  } else if (method === 'refund') {
+    // Everything the refund returns: the award lock with its platform fee, plus any earlier lock kept as stale.
+    expected = (await call('refundQuote', { gig: args.gig })).refundTnk;
   } else {
     const gig = await call('get', { gig: args.gig });
-    const amount = gig.award?.amount;
-    if (method === 'refund' && amount) {
-      // A refund returns the principal and the platform fee that rode in the escrow with it.
-      const fee = feeRecipientFor(gig.client) ? feeUnits(units(amount)) : 0n;
-      expected = tnk(units(amount) + fee);
-    } else {
-      expected = amount; // accept, or rule for the worker: the worker is paid the awarded price
-    }
+    expected = gig.award?.amount; // accept, or rule for the worker: the worker is paid the awarded price
   }
   if (!expected) throw new Error('Nothing to move for this gig.');
   if (!sameAmount(args.confirmTnk, expected)) {

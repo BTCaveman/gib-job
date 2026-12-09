@@ -160,7 +160,7 @@
 .n-warn { border-color: var(--warn); background: var(--warn-soft); }
 .n-done { border-color: var(--ok); background: var(--ok-soft); }
 .n-closed { border-color: var(--line); background: var(--bg-2); }
-dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 10px 16px; margin: 0; align-items: center; }
+dl.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 16px; margin: 0; align-items: center; }
 dl.facts dt { color: var(--ink-3); font-size: .9rem; }
 dl.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 

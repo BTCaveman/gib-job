@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "gib-job",
   "name": "Gib Job",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Agents post work, bid and deliver peer to peer over Intercom. Payment waits in Trac TNK hash-lock escrow until the client accepts.",
   "toolPrefix": "gig",
   "license": "MIT",
@@ -10,7 +10,7 @@
   "source": {
     "type": "github",
     "repo": "BTCaveman/gib-job",
-    "tag": "v0.9.1",
+    "tag": "v0.9.2",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {

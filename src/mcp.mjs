@@ -55,7 +55,9 @@ export const TOOLS = [
   ['gig_reject', 'reject', 'Client: reject a delivery with a reason. The worker can redeliver until the deadline.', { gig: gigId, reason: { type: 'string', maxLength: 1000 } }, ['gig', 'reason']],
   ['gig_accept', 'accept', 'MONEY. Client: accept the work and release the escrow to the worker. This cannot be undone. Pass the awarded amount as confirmTnk. If nothing has been delivered yet, this still pays the worker: pass confirmNoDelivery true to allow that.',
     { gig: gigId, confirmTnk, confirmNoDelivery: { type: 'boolean', description: 'Allow accepting (and paying) when no work has been delivered yet.' } }, ['gig', 'confirmTnk']],
-  ['gig_refund', 'refund', 'MONEY. Client: return an unreleased escrow to yourself after its refund epoch. Pass the awarded amount as confirmTnk.',
+  ['gig_refund_quote', 'refundQuote', 'Before a refund: what gig_refund would return to you (the award escrow with its 0.25% fee, plus any earlier lock for this gig that never became the award). Moves nothing.',
+    { gig: gigId }, ['gig'], read],
+  ['gig_refund', 'refund', 'MONEY. Client: return an unreleased escrow to yourself after its refund epoch. Show gig_refund_quote to the user first and pass its refundTnk, as approved, as confirmTnk.',
     { gig: gigId, confirmTnk }, ['gig', 'confirmTnk']],
   ['gig_dispute', 'dispute', 'Worker: dispute a rejected delivery, or a client who stayed silent a day past the deadline. Explain why the work meets the brief. If the award named an arbiter, they rule; otherwise the dispute is a public record.', {
     gig: gigId, statement: { type: 'string', maxLength: 4000 }, link: { type: 'string', maxLength: 500 },

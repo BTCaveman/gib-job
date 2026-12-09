@@ -10,6 +10,10 @@ import { Board, units } from '../src/board.mjs';
 import { signMessage } from '../src/protocol.mjs';
 import { FEE_RECIPIENTS, feeUnits, feeRecipientFor, feeProblems } from '../src/fee.mjs';
 import { CreditModel, paymentClass } from '../src/credit.mjs';
+import { checkConsent } from '../src/consent.mjs';
+import { dashboardApi } from '../src/dashboard-api.mjs';
+import { loadConfig } from '../src/node.mjs';
+import { writeFileSync, mkdirSync } from 'node:fs';
 import { DEFAULTS, newWallet, tempDir } from './helpers.mjs';
 
 const FEE_ADDRESS = FEE_RECIPIENTS.testtrac;
@@ -231,4 +235,49 @@ test('a recheck of a missing escrow keeps the time it was first found missing', 
   await node.verifySettlements();
   assert.equal(node.settlements[s.gig].missingSince, first.missingSince - 25 * HOUR);
   assert.equal((await node.credit({ address: s.wallets.worker.address })).counts.disproved, 1);
+});
+
+test('refund consent: the quote is the escrow plus its fee, and the amount the refund really returns', async t => {
+  const s = await setup(t);
+  await s.client.award({ gig: s.gig, bid: s.bid });
+  const quote = s.client.refundQuote({ gig: s.gig });
+  assert.equal(quote.refundTnk, '2.005');
+  const call = (method, params) => s.client[method](params);
+  await assert.rejects(checkConsent(call, 'refund', { gig: s.gig, confirmTnk: '2' }), /does not match the 2.005/);
+  await checkConsent(call, 'refund', { gig: s.gig, confirmTnk: '2.005' });
+  assert.throws(() => s.worker.refundQuote({ gig: s.gig }), /Only the client/);
+  const ledger = s.ledger();
+  Object.values(ledger.escrows)[0].refundEpoch = '1';
+  writeFileSync(s.client.rail.ledgerFile, JSON.stringify(ledger));
+  // The owner dashboard path: the amount typed back is the quote, and it goes through.
+  const result = await dashboardApi(s.client).refund({ gig: s.gig, confirmTnk: '2.005' });
+  assert.equal(result.refundedTnk, quote.refundTnk);
+  // The board has no refund message: the client's own node remembers it, so the gig no longer offers a refund.
+  assert.equal(s.client.get({ gig: s.gig }).refunded?.tx, result.tx);
+  assert.equal(s.worker.get({ gig: s.gig }).refunded, undefined);
+});
+
+test('refund consent: a lock that never became the award can still be refunded through the consent check', async t => {
+  const s = await setup(t);
+  const { lockId } = await s.client.rail.lock({ amount: '2', claimAddress: s.worker.address, hashLock: 'ab'.repeat(32),
+    refundEpoch: '999999999', fee: units('0.005'), feeRecipient: FEE_ADDRESS });
+  s.client.vault.stale = [{ gig: s.gig, lockId, amount: '2', feeTnk: '0.005', preimage: 'cd'.repeat(32) }];
+  const call = (method, params) => s.client[method](params);
+  assert.equal(s.client.refundQuote({ gig: s.gig }).refundTnk, '2.005');
+  await checkConsent(call, 'refund', { gig: s.gig, confirmTnk: '2.005' }); // was refused as "Nothing to move"
+  const ledger = s.ledger();
+  ledger.escrows[lockId].refundEpoch = '1';
+  writeFileSync(s.client.rail.ledgerFile, JSON.stringify(ledger));
+  const result = await s.client.refund({ gig: s.gig });
+  assert.equal(result.refundedTnk, '2.005');
+  assert.deepEqual(s.client.vault.stale, []);
+});
+
+test('config: trustTracWhitelisted can be switched off from the CLI string form', t => {
+  const dir = tempDir(t);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ credit: { trustTracWhitelisted: 'false' } }));
+  assert.equal(loadConfig(dir).credit.trustTracWhitelisted, false);
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ credit: { trustTracWhitelisted: 'true' } }));
+  assert.equal(loadConfig(dir).credit.trustTracWhitelisted, true);
 });
