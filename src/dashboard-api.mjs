@@ -2,8 +2,9 @@
 // AgentHub or `gibjob open`), so it can do what the owner can. Money calls still need the exact amount typed back
 // (confirmTnk), checked against what the call would move, the same rule the MCP tools follow.
 import { checkConsent } from './consent.mjs';
+import { spendLimits } from './spend.mjs';
 
-const READ = ['me', 'list', 'get', 'inbox', 'reputation', 'credit', 'odds', 'awardQuote', 'refundQuote', 'escrow', 'tipQuote', 'tips'];
+const READ = ['me', 'list', 'get', 'inbox', 'reputation', 'credit', 'odds', 'awardQuote', 'refundQuote', 'escrow', 'tipQuote', 'tips', 'usdPrice', 'usdToTnk', 'agentSpend'];
 const WRITE = ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'review', 'unlink', 'dispute', 'answer'];
 // Direct messages. dmSend from the page attaches files it uploaded (staged), never paths on disk.
 const DM = ['dmList', 'dmReact', 'dmRead', 'dmFile'];
@@ -43,6 +44,8 @@ export function dashboardApi(node) {
       credit: { anchors: c.credit?.anchors ?? [], minWorkerScore: c.credit?.minWorkerScore ?? 0, minClientScore: c.credit?.minClientScore ?? 0,
         provider: c.credit?.provider, chainRpcUrl: c.credit?.chainRpcUrl ?? null },
       links: node.board.linksOf(node.address),
+      usd: { source: c.usd?.source ?? 'gator' },
+      agentSpend: spendLimits(c.agentSpend, String(c.network).split(':')[0]),
     };
   };
   api.overview = async () => {

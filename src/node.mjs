@@ -18,6 +18,8 @@ import { normalizeRpcUrl, rpcFetch, rpcErrorReason } from './rpc.mjs';
 import { vaultKey, encryptVault, decryptVault } from './vault.mjs';
 import { RocketClient, gigPostText, profileLinkFor, ROCKET_APP_ID, ROCKET_PORT } from './rocket.mjs';
 import { NETWORKS, networkInfo, prefixOf } from './network.mjs';
+import { UsdPrice, usdLabel, usdToTnk } from './price.mjs';
+import { SpendLedger, spendLimits, cleanAgent } from './spend.mjs';
 
 const HOUR = 3_600_000;
 const PENDING_LOCK_MS = 15 * 60_000;   // how long a sent-but-unseen lock blocks a fresh award attempt
@@ -67,6 +69,14 @@ export const DEFAULTS = Object.freeze({
   // transfers; by default Trac's public RPC on mainnet, and rail.rpcUrl on testnet. maxTnk: the largest single tip
   // (default 5 on mainnet, 10 on testnet). Tips need no HTLC, so they work in free mode.
   tips: { rpcUrl: null, maxTnk: null },
+  // Dollar values (v0.13): source "gator" reads TNK/USD from your own Gator node (the intercom-gator app) on this
+  // computer, and uses it only when Gator marks it confirmed (green); "off" shows TNK only. gatorData: Gator's data
+  // folder (default ~/.intercom-gator). Test TNK has no dollar value, so testnet shows none.
+  usd: { source: 'gator', gatorData: null },
+  // Agent spending limits (v0.13): the most TNK that agents (MCP tools and the CLI) may send in a rolling day and week,
+  // in total (dailyTnk, weeklyTnk; optionally dailyUsd, weeklyUsd) and per agent under agents.<name>. Defaults:
+  // 10 TNK a day and 30 a week on mainnet, none on testnet. null removes a limit. Your dashboard is not limited.
+  agentSpend: {},
 });
 
 export function privateDir(path) {
@@ -91,6 +101,8 @@ export function loadConfig(data) {
   const arbiter = { ...DEFAULTS.arbiter, ...saved.arbiter };
   const dm = { ...DEFAULTS.dm, ...saved.dm };
   const tips = { ...DEFAULTS.tips, ...saved.tips };
+  const usd = { ...DEFAULTS.usd, ...saved.usd };
+  const agentSpend = saved.agentSpend && typeof saved.agentSpend === 'object' ? saved.agentSpend : {};
   if (typeof dm.enabled === 'string') dm.enabled = dm.enabled !== 'false' && dm.enabled !== 'off';
   dm.maxFileMb = Math.min(Math.max(Number(dm.maxFileMb) || DM_LIMITS.maxFileMb, 1), DM_LIMITS.hardMaxFileMb);
   if (typeof arbiter.enabled === 'string') arbiter.enabled = arbiter.enabled === 'true';
@@ -105,11 +117,11 @@ export function loadConfig(data) {
     credit.chainRpcUrl = mainnet.chainRpcUrl ?? null; // never the testnet one: it would read the wrong network
   }
   return { ...DEFAULTS, ...saved, network, rail, limits, credit, mainnet,
-    dashboard: { ...DEFAULTS.dashboard, ...saved.dashboard }, arbiter, dm, tips, rocket: { ...DEFAULTS.rocket, ...saved.rocket } };
+    dashboard: { ...DEFAULTS.dashboard, ...saved.dashboard }, arbiter, dm, tips, usd, agentSpend, rocket: { ...DEFAULTS.rocket, ...saved.rocket } };
 }
 
 export class GigNode {
-  constructor({ data, wallet, rail, config = loadConfig(data), bootstrap, gossip = true, rocket, tipFetch }) {
+  constructor({ data, wallet, rail, config = loadConfig(data), bootstrap, gossip = true, rocket, tipFetch, usdPrice }) {
     this.data = privateDir(data);
     this.wallet = wallet;
     this.address = wallet.address;
@@ -145,6 +157,9 @@ export class GigNode {
     this.awarding = new Set(); // gigs with an award in flight: never prepare two locks for one gig at once
     this.tipFetch = tipFetch;   // tests: a fake RPC for tips
     this.tipChecks = new Map(); // tx -> { ok, at }: tips to this node, checked on chain
+    const net = String(config.network).split(':')[0];
+    this.usd = usdPrice ?? new UsdPrice({ network: net, enabled: config.usd?.source !== 'off', ...(config.usd?.gatorData && { dir: config.usd.gatorData }) });
+    this.spend = new SpendLedger({ file: join(data, 'spend.json'), limits: () => spendLimits(this.config.agentSpend, net), price: () => this.usd.get() });
     this.settled = new Set(); // gigs whose escrow is no longer LOCKED: stop polling them
     this.eventsAppended = 0;  // appends since the events file was last compacted
     this.#load();
@@ -504,10 +519,60 @@ export class GigNode {
   }
 
   /** What a tip costs: the tip plus the network fee. Moves nothing. */
-  async tipQuote({ to, amount, gig }) {
+  async tipQuote({ to, amount, amountUsd, gig }) {
     const target = this.#tipTarget({ to, gig });
+    const price = await this.usd.get();
+    if (amountUsd !== undefined) {
+      if (amount !== undefined) throw new Error('Give amount (TNK) or amountUsd, not both.');
+      amount = usdToTnk(amountUsd, price);
+    }
     const q = await this.#tipper().quote({ to: target.address, amount });
-    return { ...q, platform: target.platform, gig: target.gig, recipient: target.platform ? 'Gib Job' : target.address };
+    return { ...q, ...this.#usdOf(q, ['amountTnk', 'networkFeeTnk', 'totalTnk', 'balanceTnk'], price),
+      platform: target.platform, gig: target.gig, recipient: target.platform ? 'Gib Job' : target.address };
+  }
+
+  /** Dollar labels ("$1.23") next to TNK fields, at a confirmed price only: { amountUsd, totalUsd, …, usdPerTnk }. */
+  #usdOf(obj, fields, price) {
+    if (!price?.ok) return {};
+    const out = { usdPerTnk: price.usd };
+    for (const f of fields) if (typeof obj[f] === 'string') out[f.replace(/Tnk$/, 'Usd')] = usdLabel(units(obj[f]), price);
+    return out;
+  }
+
+  // ---------- dollars and agent spending ----------
+
+  /** The TNK/USD price Gib Job uses: from your Gator node, confirmed (green) only. */
+  async usdPrice() {
+    const p = await this.usd.get();
+    return { ok: p.ok, usdPerTnk: p.ok ? p.usd : null, trust: p.trust, at: p.at ? new Date(p.at).toISOString() : null, source: p.source, ...(p.reason && { reason: p.reason }) };
+  }
+
+  /** Dollars → TNK at the confirmed price (rounded up to 0.01 TNK), for budgets and bids given in dollars. */
+  async usdToTnk({ amountUsd }) {
+    const price = await this.usd.get();
+    const tnkAmount = usdToTnk(amountUsd, price);
+    return { amountUsd: String(amountUsd), amountTnk: tnkAmount, usdPerTnk: price.usd, at: new Date(price.at).toISOString() };
+  }
+
+  /** What agents have spent and may still spend (limits from agentSpend in config.json). */
+  async agentSpend() {
+    return { network: this.#baseNetwork, ...(await this.spend.summary()), note: 'Agents are MCP tools and the CLI; your dashboard is not limited. Only you can change the limits (config agentSpend.*).' };
+  }
+
+  /**
+   * MONEY, from an agent (the control API: MCP tools and the CLI). Runs the call within the agent spending limits and
+   * records what it sends. Only an award of a paid gig and a tip send new TNK; accept, refund and rulings move TNK
+   * already locked in escrow, so they count as 0.
+   */
+  async agentMoney(method, { _agent, ...args }) {
+    const agent = cleanAgent(_agent);
+    let amountTnk = '0';
+    if (method === 'tip') amountTnk = (await this.tipQuote({ to: args.to, amount: args.amount, ...(args.gig !== undefined && { gig: args.gig }) })).totalTnk;
+    if (method === 'award') {
+      const q = await this.awardQuote({ gig: args.gig, bid: args.bid, ...(args.arbiter !== undefined && { arbiter: args.arbiter }) });
+      if (!q.free) amountTnk = q.grandTotalTnk ?? q.totalTnk ?? '0';
+    }
+    return this.spend.run({ agent, amountTnk, kind: method, ref: args.gig ?? args.to }, () => this[method](args));
   }
 
   /** MONEY. Send a tip. confirmTnk must equal tipQuote's totalTnk. A tip to a person is recorded on the gig. */
@@ -549,9 +614,14 @@ export class GigNode {
     let balance = null;
     let railError;
     try { balance = await this.rail?.balance(this.address); } catch (error) { railError = error.message; }
+    const price = await this.usd.get();
+    let spend = null;
+    try { spend = (await this.spend.summary()).all; } catch {}
     return {
       address: this.address, network: this.config.network, rail: this.rail?.name ?? 'none', freeOnly: this.freeOnly,
-      balanceTnk: balance, ...(railError && { railError }), peers: this.gossip?.peerCount ?? 0,
+      balanceTnk: balance, ...(typeof balance === 'string' && price.ok && { balanceUsd: usdLabel(units(balance), price) }), ...(railError && { railError }),
+      usd: { ok: price.ok, usdPerTnk: price.ok ? price.usd : null, ...(price.reason && { reason: price.reason }) },
+      agentSpend: spend, peers: this.gossip?.peerCount ?? 0,
       dm: this.dm ? { enabled: true, unread: this.dm.threadList().reduce((n, t) => n + t.unread, 0), maxFileMb: this.dm.maxFileBytes / 1e6 } : { enabled: false },
       // Release secrets for escrows this node locked: lost with vault.json, so the owner is reminded to back it up.
       vault: { secrets: Object.keys(this.vault ?? {}).filter(k => k !== 'stale').length, file: this.vaultFile },
@@ -1054,7 +1124,7 @@ export class GigNode {
     const releaseBy = workUntil + (this.config.reviewWindowHours + disputeHours) * HOUR;
     const epoch = await this.rail.currentEpoch();
     const refundEpoch = epoch + BigInt(Math.ceil((releaseBy - now) / this.rail.epochMs)) + 1n;
-    return {
+    const quote = {
       gig, bid, worker: b.worker, workerCredit, amountTnk: b.price, rail: this.rail.name,
       feeTnk: tnk(fee.units), feePercent: feePercent(), feeRecipient: fee.recipient, totalTnk: tnk(units(b.price) + fee.units),
       ...(this.rail.name === 'trac-htlc' && { networkFeeTnk: NETWORK_FEE_TNK }),
@@ -1070,6 +1140,7 @@ export class GigNode {
         `If you never accept, you get all of it back after about ${new Date(releaseBy).toISOString()} (epoch ${refundEpoch}).` +
         (arbiter ? ` ${short(arbiter)} is the arbiter: if the worker disputes a rejection, they can rule and release the payment to the worker (never to anyone else).` : ''),
     };
+    return { ...quote, ...this.#usdOf(quote, ['amountTnk', 'feeTnk', 'totalTnk', 'grandTotalTnk'], await this.usd.get()) };
   }
 
   // A free award: the same credit gate as a paid one, no money, no lock and no arbiter.

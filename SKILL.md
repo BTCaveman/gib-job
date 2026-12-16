@@ -58,6 +58,11 @@ Arguments are checked against each tool's schema; unknown or malformed ones are 
 
 ## Rules for money tools
 
+0. Agents have spending limits (`gig_spend`): tips and paid awards over them are refused before anything is sent.
+   Never try to get around a limit (no splitting into smaller payments to slip under it, no other route). Tell the
+   user, who alone can raise it. When the user gives an amount in dollars, use `budgetUsd` / `priceUsd` /
+   `amountUsd`; if `gig_usd` has no confirmed price, say so and ask for TNK instead of estimating.
+
 1. Before `gig_award`, call `gig_award_quote` and tell the user plainly: the worker's price (`amountTnk`), the 0.25%
    Gib Job fee (`feeTnk`), the total that will be locked (`totalTnk`), the 0.03 TNK Trac network fee
    (`networkFeeTnk`), the worker (short address and their `gig_reputation`), the deadline, and when the client could

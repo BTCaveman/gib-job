@@ -9,7 +9,7 @@ const controlFile = data => join(data, 'control.json');
 
 export const METHODS = {
   read: ['me', 'list', 'get', 'inbox', 'reputation', 'credit', 'awardQuote', 'refundQuote', 'escrow', 'panel', 'odds', 'social',
-    'dmList', 'dmFile', 'tipQuote', 'tips'],
+    'dmList', 'dmFile', 'tipQuote', 'tips', 'usdPrice', 'usdToTnk', 'agentSpend'],
   write: ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'review', 'link', 'unlink', 'dispute', 'answer',
     'share', 'rocketLink', 'rocketUnlink', 'dmSend', 'dmReact', 'dmRead'],
   money: ['award', 'accept', 'refund', 'rule', 'tip'],
@@ -44,8 +44,13 @@ export async function serveControl(node, { data, onShutdown, extra = {} }) {
     }
     const own = Object.hasOwn(extra, request.method) ? extra[request.method] : null;
     if (!own && !ALLOWED.has(request.method)) return reply(404, { error: 'Unknown method.' });
+    // Everything here comes from an agent (MCP tools) or the CLI, so money calls run within the agent spending limits.
+    // _agent names the caller; it is only used for those limits.
+    const raw = request.params && typeof request.params === 'object' && !Array.isArray(request.params) ? request.params : {};
+    const { _agent, ...params } = raw;
+    const money = METHODS.money.includes(request.method) && typeof node.agentMoney === 'function';
     try {
-      reply(200, { result: await (own ? own(request.params ?? {}) : node[request.method](request.params ?? {})) });
+      reply(200, { result: await (own ? own(params) : money ? node.agentMoney(request.method, { ...params, _agent }) : node[request.method](params)) });
     } catch (error) {
       reply(400, { error: error.message });
     }

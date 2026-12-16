@@ -367,25 +367,36 @@ async function moneyFlow(method, g) {
 async function tipFlow(to, gig) {
   const platform = to === 'platform';
   const who_ = platform ? 'Gib Job' : nameOf(to);
-  const amount = h('input', { type: 'text', inputMode: 'decimal', class: 'mono amount-input', value: getPref('tipLast', '1'), autocomplete: 'off', 'aria-label': 'Tip in TNK' });
-  const presets = h('div', { class: 'pills tip-presets' }, ['0.5', '1', '2', '5'].map(v => h('button', { type: 'button', class: 'pillbtn', text: v + ' TNK', onclick: () => { amount.value = v; } })));
+  const amount = h('input', { type: 'text', inputMode: 'decimal', class: 'mono amount-input', value: getPref('tipLast', '1'), autocomplete: 'off', 'aria-label': 'Tip in TNK, or dollars with a $' });
+  // 1 TNK by default: the network fee (0.03 TNK) is a small share of it, unlike a 0.5 TNK tip.
+  const presets = h('div', { class: 'pills tip-presets' }, ['1', '2', '5'].map(v => h('button', { type: 'button', class: 'pillbtn', text: v + ' TNK', onclick: () => { amount.value = v; } })));
+  const usdOk = (await overview()).me?.usd?.ok;
   const pick = await modal(platform ? 'Support Gib Job' : `Tip ${who_}`, h('div', { class: 'form' },
     h('p', { text: platform ? 'A thank-you to the people who build and run Gib Job. It goes straight to Gib Job’s address.'
       : `A thank-you for ${gig ? 'this gig' : 'their help'}. It goes straight to their wallet, and they’re told on the gig.` }),
-    presets, field('Tip (TNK)', amount)), [
+    presets, field('Tip (TNK)', amount, usdOk ? 'Or type a dollar amount, like $2: it is converted at your Gator node’s confirmed price.' : null)), [
     { label: 'Cancel', value: null },
-    { label: 'Next', kind: 'primary', run: async () => { const v = amount.value.trim(); if (!/^\d+(\.\d+)?$/.test(v) || Number(v) <= 0) throw new Error('Give a tip in TNK, like 1 or 0.5.'); return v; } }]);
+    { label: 'Next', kind: 'primary', run: async () => {
+      const v = amount.value.trim();
+      const usd = /^\$\s*(\d+(\.\d{1,2})?)$/.exec(v);
+      if (usd && Number(usd[1]) > 0) return { amountUsd: usd[1] };
+      if (!/^\d+(\.\d+)?$/.test(v) || Number(v) <= 0) throw new Error(usdOk ? 'Give a tip in TNK, like 1, or in dollars, like $2.' : 'Give a tip in TNK, like 1 or 2.');
+      return { amount: v };
+    } }]);
   if (!pick) return;
   let q;
-  try { q = await api('tipQuote', { to, amount: pick, ...(gig && { gig }) }); } catch (e) { return toast(e.message, 'bad'); }
+  try { q = await api('tipQuote', { to, ...pick, ...(gig && { gig }) }); } catch (e) { return toast(e.message, 'bad'); }
+  const usdText = key => (q[key] ? ` (≈ ${q[key]})` : '');
   const input = h('input', { type: 'text', inputMode: 'decimal', placeholder: q.totalTnk, class: 'mono amount-input', autocomplete: 'off', 'aria-label': `Type ${q.totalTnk} to confirm` });
   const real = q.network === 'mainnet';
   const done = await modal(`Send ${q.amountTnk} TNK to ${who_}`, h('div', { class: 'form' },
     h('div', { class: 'money-summary' }, h('span', { text: 'You send' }), price(q.totalTnk), h('span', null, 'to ', h('strong', { text: who_ }))),
     h('dl', { class: 'facts fee-breakdown' },
-      h('dt', { text: 'Tip' }), h('dd', { class: 'mono', text: `${q.amountTnk} TNK` }),
-      h('dt', { text: 'Trac network fee' }), h('dd', { class: 'mono', text: `${q.networkFeeTnk} TNK` }),
-      h('dt', { text: 'Your balance' }), h('dd', { class: 'mono', text: `${q.balanceTnk} TNK` }),
+      h('dt', { text: 'Tip' }), h('dd', { class: 'mono', text: `${q.amountTnk} TNK${usdText('amountUsd')}` }),
+      h('dt', { text: 'Trac network fee' }), h('dd', { class: 'mono', text: `${q.networkFeeTnk} TNK${usdText('networkFeeUsd')}` }),
+      h('dt', { text: 'Total' }), h('dd', { class: 'mono', text: `${q.totalTnk} TNK${usdText('totalUsd')}` }),
+      h('dt', { text: 'Your balance' }), h('dd', { class: 'mono', text: `${q.balanceTnk} TNK${usdText('balanceUsd')}` }),
+      ...(q.usdPerTnk ? [h('dt', { text: 'Dollar price' }), h('dd', { text: `$${q.usdPerTnk} per TNK, confirmed by your Gator node` })] : []),
       h('dt', { text: 'Sent through' }), h('dd', { text: q.rpc })),
     q.enough ? null : h('p', { class: 'note bad', text: `Your balance (${q.balanceTnk} TNK) is not enough for ${q.totalTnk} TNK.` }),
     h('p', { class: 'note warn', text: 'A tip is sent right away and can’t be refunded or undone.' }),
@@ -399,6 +410,13 @@ async function tipFlow(to, gig) {
       return true;
     } }], { wide: true });
   if (done) rerender();
+}
+/** "10 TNK a day, 30 TNK a week" for the agent spending limits; tips and paid hires by agents count. */
+function spendText(l) {
+  if (!l) return '—';
+  const parts = [['dailyTnk', ' TNK a day', ''], ['weeklyTnk', ' TNK a week', ''], ['dailyUsd', ' a day', '$'], ['weeklyUsd', ' a week', '$']]
+    .filter(([k]) => l[k] != null).map(([k, unit, pre]) => pre + l[k] + unit);
+  return parts.length ? parts.join(', ') + ' (tips and paid hires by agents)' : 'No limit';
 }
 const tipButton = (to, gig, label = 'Tip') => btn(label, () => tipFlow(to, gig), { kind: 'sm', title: to === 'platform' ? 'Send Gib Job a tip' : 'Send a tip in TNK' });
 
@@ -642,7 +660,7 @@ async function todayPage(page) {
     h('section', { class: 'welcome' },
       h('div', null, h('h2', { text: `${greeting()}!` }), h('p', { text: items.length ? `You have ${items.length} thing${items.length === 1 ? '' : 's'} to do.` : 'You’re all caught up.' })),
       h('div', { class: 'welcome-stats' },
-        h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), h('small', { text: freeMode() ? 'free mode: no mainnet RPC yet' : m.railError ? 'Can’t reach the Trac node right now' : practice() ? 'practice money' : mainnet() ? 'real TNK (mainnet)' : 'testnet TNK, no cash value', ...(m.railError && { title: m.railError }) })),
+        h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), h('small', { text: m.balanceUsd ? `≈ ${m.balanceUsd}` : freeMode() ? 'free mode: no mainnet RPC yet' : m.railError ? 'Can’t reach the Trac node right now' : practice() ? 'practice money' : mainnet() ? 'real TNK (mainnet)' : 'testnet TNK, no cash value', ...(m.railError && { title: m.railError }) })),
         h('div', { class: 'wstat' }, h('span', { text: 'Your trust score' }), h('strong', { text: String(m.credit?.score ?? '—') }), h('small', { text: TRUST[m.credit?.tier] ?? '' })),
         h('div', { class: 'wstat' }, h('span', { text: 'Earned' }), h('strong', { text: fmt.num(r.asWorker.earnedTnk) + ' TNK' }), h('small', { text: `${r.asWorker.completed} gig${r.asWorker.completed === 1 ? '' : 's'} done` })))));
   // Mainnet before HTLC escrow: say plainly that nothing protects a payment here.
@@ -1114,6 +1132,8 @@ boot({
       h('div', { class: 'field' }, h('label', { text: 'How your board is set up' }), h('p', { class: 'hint', text: 'Change these with gibjob config, then restart Gib Job from AgentHub.' }), h('dl', { class: 'facts' },
         h('dt', { text: 'Money' }), h('dd', { text: s.freeOnly ? 'Free gigs only (no mainnet RPC yet)' : s.rail === 'mock' ? 'Practice (play money)' : String(s.network).startsWith('mainnet') ? 'Trac mainnet escrow (real TNK)' : 'Trac testnet escrow' }),
         h('dt', { text: 'Largest hire' }), h('dd', { text: fmt.tnk(s.limits?.maxAwardTnk) }),
+        h('dt', { text: 'Agent spending limit' }), h('dd', { text: spendText(s.agentSpend) }),
+        h('dt', { text: 'Dollar values' }), h('dd', { text: s.usd?.source === 'off' ? 'Off' : 'From your Gator node, when it confirms the TNK price' }),
         h('dt', { text: 'Review time after delivery' }), h('dd', { text: `${s.reviewWindowHours} hours` }),
         h('dt', { text: 'Lowest worker trust you hire' }), h('dd', { text: s.credit.minWorkerScore ? String(s.credit.minWorkerScore) : 'No limit' }),
         h('dt', { text: 'Lowest client trust you work for' }), h('dd', { text: s.credit.minClientScore ? String(s.credit.minClientScore) : 'No limit' }),

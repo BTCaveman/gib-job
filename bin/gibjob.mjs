@@ -153,7 +153,7 @@ async function main() {
         const value = argv[2];
         if (value === undefined) throw new Error('Usage: gibjob config <key.path> <value>');
         const keys = sub.split('.');
-        if (keys.some(k => !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(k))) throw new Error('Config keys are letters, digits and _ separated by dots.');
+        if (keys.some(k => !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(k))) throw new Error('Config keys are letters, digits, _ and - separated by dots.');
         if (keys.some(k => k === '__proto__' || k === 'prototype' || k === 'constructor')) throw new Error('That config key is not allowed.');
         let target = saved;
         // Descend only into own plain-object properties, never an inherited one, so a crafted path cannot reach a prototype.
@@ -161,7 +161,9 @@ async function main() {
           if (!Object.hasOwn(target, key) || typeof target[key] !== 'object' || target[key] === null) target[key] = {};
           target = target[key];
         }
-        target[keys.at(-1)] = /^-?\d+$/.test(value) && !keys.at(-1).endsWith('Tnk') ? Number(value) : value;
+        const last = keys.at(-1);
+        // "none" removes a limit (for example agentSpend.dailyTnk none). Amounts stay strings.
+        target[last] = value === 'none' || value === 'null' ? null : /^-?\d+$/.test(value) && !/(Tnk|Usd)$/.test(last) ? Number(value) : value;
         writeFileSync(file, JSON.stringify(saved, null, 2), { mode: 0o600 });
       }
       return out(loadConfig(data));
