@@ -3,7 +3,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
 import createTestnet from 'hyperdht/testnet.js';
 import { GigNode } from '../src/node.mjs';
 import { checkEnvelope, checkSendPath, isEmoji, signEnvelope, sniffType, verifyEnvelope, DM_LIMITS } from '../src/dm.mjs';
@@ -43,9 +42,9 @@ test('an agent cannot attach hidden, secret or Gib Job files', t => {
   writeFileSync(ok, 'hello');
   assert.equal(checkSendPath(ok).size, 5);
   assert.throws(() => checkSendPath('report.txt'), /absolute/);
-  mkdirSync(join(dir, '.ssh'));
-  writeFileSync(join(dir, '.ssh', 'notes.txt'), 'x');
-  assert.throws(() => checkSendPath(join(dir, '.ssh', 'notes.txt')), /hidden/);
+  mkdirSync(join(dir, '.private'));
+  writeFileSync(join(dir, '.private', 'notes.txt'), 'x');
+  assert.throws(() => checkSendPath(join(dir, '.private', 'notes.txt')), /hidden/);
   for (const name of ['keypair.json', 'id_ed25519', 'server.pem', 'my-wallet.json', '.env']) {
     writeFileSync(join(dir, name), 'x');
     assert.throws(() => checkSendPath(join(dir, name)), /key, wallet|hidden/, name);
@@ -56,7 +55,7 @@ test('an agent cannot attach hidden, secret or Gib Job files', t => {
   mkdirSync(data);
   writeFileSync(join(data, 'notes.txt'), 'x');
   assert.throws(() => checkSendPath(join(data, 'notes.txt'), { dataDir: data }), /data folder/);
-  assert.throws(() => checkSendPath(join(homedir(), '.ssh', 'id_rsa')), /hidden|exist/);
+  assert.throws(() => checkSendPath(join(dir, '.private', 'missing')), /exist/);
 });
 
 async function pair(t, { dm = {} } = {}) {
