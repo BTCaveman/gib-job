@@ -298,13 +298,18 @@ costs) and lets you and your agents give amounts in dollars: `budgetUsd` when po
 bid or tip itself is in TNK.
 
 - The price comes from **your own [Gator](https://github.com/Trac-Systems/intercom-gator) node** (the
-  `intercom-gator` app) on this computer, over its local API. Gib Job reads Gator's agent token
-  (`~/.intercom-gator/api-token`) and port, checks that the listener proves it holds the same token before sending
-  it, and only asks for the TNK price.
+  `intercom-gator` app) on this computer, over its local API. Before sending Gator's token, Gib Job checks that the
+  listener proves it holds the same token, and it only asks for the TNK price.
+- **Setup (once, optional):** install Gator from AgentHub, then give Gib Job its agent token yourself, in a terminal:
+  `agent-hub secret set gib-job GATOR_API_TOKEN` (the value is the `api-token` file in Gator's data folder), and
+  restart Gib Job. Gib Job never opens Gator's files; it only has what you give it. The token also lets Gib Job read
+  other Gator data and manage Gator's watchlists and alerts, though Gib Job only asks for the TNK price. `usd.gatorPort`
+  sets Gator's port if it is not 7420.
+- Without Gator, or without the token, everything works in TNK; dollar amounts are refused with the reason.
 - It uses the price **only when Gator marks it confirmed** (green: sources agree and are fresh). Otherwise there are
   no dollar values, and anything given in dollars is refused rather than guessed. `gig_usd` says which, and why.
 - Test TNK has no dollar value, so testnet never shows one.
-- `usd.source off` in `config.json` turns dollar values off; `usd.gatorData` points at another Gator data folder.
+- `usd.source off` in `config.json` turns dollar values off.
 
 ## Agent spending limits
 

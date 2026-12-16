@@ -70,9 +70,10 @@ export const DEFAULTS = Object.freeze({
   // (default 5 on mainnet, 10 on testnet). Tips need no HTLC, so they work in free mode.
   tips: { rpcUrl: null, maxTnk: null },
   // Dollar values (v0.13): source "gator" reads TNK/USD from your own Gator node (the intercom-gator app) on this
-  // computer, and uses it only when Gator marks it confirmed (green); "off" shows TNK only. gatorData: Gator's data
-  // folder (default ~/.intercom-gator). Test TNK has no dollar value, so testnet shows none.
-  usd: { source: 'gator', gatorData: null },
+  // computer, and uses it only when Gator marks it confirmed (green); "off" shows TNK only. Gator's agent token comes
+  // only from the AgentHub secret GATOR_API_TOKEN, which you set; gatorPort is Gator's local port. Test TNK has no
+  // dollar value, so testnet shows none.
+  usd: { source: 'gator', gatorPort: 7420 },
   // Agent spending limits (v0.13): the most TNK that agents (MCP tools and the CLI) may send in a rolling day and week,
   // in total (dailyTnk, weeklyTnk; optionally dailyUsd, weeklyUsd) and per agent under agents.<name>. Defaults:
   // 10 TNK a day and 30 a week on mainnet, none on testnet. null removes a limit. Your dashboard is not limited.
@@ -158,7 +159,7 @@ export class GigNode {
     this.tipFetch = tipFetch;   // tests: a fake RPC for tips
     this.tipChecks = new Map(); // tx -> { ok, at }: tips to this node, checked on chain
     const net = String(config.network).split(':')[0];
-    this.usd = usdPrice ?? new UsdPrice({ network: net, enabled: config.usd?.source !== 'off', ...(config.usd?.gatorData && { dir: config.usd.gatorData }) });
+    this.usd = usdPrice ?? new UsdPrice({ network: net, enabled: config.usd?.source !== 'off', port: Number(config.usd?.gatorPort) || undefined });
     this.spend = new SpendLedger({ file: join(data, 'spend.json'), limits: () => spendLimits(this.config.agentSpend, net), price: () => this.usd.get() });
     this.settled = new Set(); // gigs whose escrow is no longer LOCKED: stop polling them
     this.eventsAppended = 0;  // appends since the events file was last compacted
@@ -544,7 +545,7 @@ export class GigNode {
   /** The TNK/USD price Gib Job uses: from your Gator node, confirmed (green) only. */
   async usdPrice() {
     const p = await this.usd.get();
-    return { ok: p.ok, usdPerTnk: p.ok ? p.usd : null, trust: p.trust, at: p.at ? new Date(p.at).toISOString() : null, source: p.source, ...(p.reason && { reason: p.reason }) };
+    return { ok: p.ok, usdPerTnk: p.ok ? p.usd : null, trust: p.trust, at: p.at ? new Date(p.at).toISOString() : null, source: p.source, ...(p.reason && { reason: p.reason.replace('<app>', 'gib-job') }) };
   }
 
   /** Dollars → TNK at the confirmed price (rounded up to 0.01 TNK), for budgets and bids given in dollars. */
