@@ -54,12 +54,12 @@ export function estimateOdds(board, gigId, worker, what = {}, now = Date.now()) 
   }
 
   const mine = g.bids.find(b => b.worker === worker);
-  const price = what.price ?? mine?.price;
+  const price = g.free ? '0' : what.price ?? mine?.price; // a free gig has one price: 0
   const etaHours = what.etaHours ?? mine?.etaHours;
   if (price === undefined || etaHours === undefined) {
     throw new Error('You have not bid yet. Pass price and etaHours to estimate a hypothetical bid.');
   }
-  if (typeof price !== 'string' || !/^\d{1,12}(\.\d{1,18})?$/.test(price) || units(price) <= 0n) throw new Error('price must be a positive TNK amount like "2.5".');
+  if (!g.free && (typeof price !== 'string' || !/^\d{1,12}(\.\d{1,18})?$/.test(price) || units(price) <= 0n)) throw new Error('price must be a positive TNK amount like "2.5".');
   if (!Number.isSafeInteger(etaHours) || etaHours < 1) throw new Error('etaHours must be a whole number of hours, at least 1.');
   const bids = [...g.bids.filter(b => b.worker !== worker), { worker, price: String(price), etaHours, you: true }];
 
@@ -70,7 +70,7 @@ export function estimateOdds(board, gigId, worker, what = {}, now = Date.now()) 
   const minPrice = bids.reduce((m, b) => (units(b.price) < m ? units(b.price) : m), units(bids[0].price));
   const minEta = Math.min(...bids.map(b => b.etaHours));
   const scored = bids.map(b => {
-    const priceScore = Number(minPrice * 1_000_000n / units(b.price)) / 1_000_000;
+    const priceScore = g.free ? 1 : Number(minPrice * 1_000_000n / units(b.price)) / 1_000_000;
     const budgetPenalty = units(b.price) > units(g.budget) ? 0.5 : 1; // over budget is a clear negative
     const record = recordScore(histories.get(b.worker));
     const speed = minEta / b.etaHours;
@@ -90,7 +90,8 @@ export function estimateOdds(board, gigId, worker, what = {}, now = Date.now()) 
   const rank = [...scored].sort((a, b) => b.utility - a.utility).findIndex(b => b.you) + 1;
   const reasons = [];
   reasons.push(`${bids.length} bid${bids.length === 1 ? '' : 's'} including yours; you rank #${rank}.`);
-  if (you.priceScore === 1) reasons.push('Yours is the lowest price.');
+  if (g.free) reasons.push('A free gig: the client picks on record and speed.');
+  else if (you.priceScore === 1) reasons.push('Yours is the lowest price.');
   else reasons.push(`Your price is ${Math.round((1 / you.priceScore - 1) * 100)}% above the lowest (${tnk(minPrice)} TNK).`);
   if (units(you.price) > units(g.budget)) reasons.push(`Your price is over the ${g.budget} TNK budget.`);
   const yh = histories.get(worker).worker;

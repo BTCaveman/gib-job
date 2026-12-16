@@ -24,7 +24,8 @@ test('tampering with the body or author breaks the signature', async () => {
 
 test('bodies are validated strictly', async () => {
   const wallet = await newWallet();
-  assert.throws(() => signMessage(wallet, 'gig', { ...gigBody, budget: '0' }), /budget/);
+  assert.throws(() => signMessage(wallet, 'gig', { ...gigBody, budget: '0.0' }), /budget/, 'free is exactly "0"');
+  assert.throws(() => signMessage(wallet, 'gig', { ...gigBody, budget: '-1' }), /budget/);
   assert.throws(() => signMessage(wallet, 'gig', { ...gigBody, extra: 1 }), /Unknown field/);
   assert.throws(() => signMessage(wallet, 'bid', { gig: 'x', price: '1', etaHours: 2 }), /gig/);
   assert.throws(() => signMessage(wallet, 'nope', {}), /Unknown message type/);

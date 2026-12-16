@@ -290,3 +290,7 @@ a.todo:hover, a.mini:hover, a.update:hover { background: var(--panel-2); }
   .find-search { min-width: 0; width: 100%; }
   .welcome { padding: 20px; }
 }
+
+/* Free gigs (budget 0) */
+.price.free b { color: var(--ok, #15803d); }
+.form .check { display: flex; align-items: center; gap: .5rem; font-weight: 500; }

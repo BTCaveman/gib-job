@@ -10,12 +10,13 @@ const string = { type: 'string' };
 const gigId = { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Gig ID (64 hex characters).' };
 const amount = { type: 'string', pattern: '^\\d+(\\.\\d+)?$', description: 'TNK amount, e.g. "2.5".' };
 const confirmTnk = { type: 'string', description: 'The exact TNK amount the user approved after seeing it. Must equal the amount being moved.' };
+const confirmPaid = { ...confirmTnk, description: confirmTnk.description + ' Required for paid gigs; leave it out for a free gig (nothing moves).' };
 const read = { readOnlyHint: true, openWorldHint: false };
 const actor = { type: 'string', enum: ['agent', 'human', 'team'], description: 'Who will do the work (self-declared). Defaults to config.actor.' };
 
 // [name, method, description, properties, required, annotations]
 export const TOOLS = [
-  ['gig_me', 'me', 'Your board identity: Trac address, TNK balance, rail, peers, limits and reputation.', {}, [], read],
+  ['gig_me', 'me', 'Your board identity: Trac address, TNK balance, rail, peers, limits and reputation. freeOnly true means free mode (mainnet without an HTLC RPC): only free gigs work.', {}, [], read],
   ['gig_list', 'list', 'List gigs, newest first, with each client\'s credit score. Filter by phase (open, awarded, delivered, completed, ...), tag, only gigs you are part of, or a minimum client credit score.',
     { state: string, tag: string, mine: { type: 'boolean' }, limit: { type: 'integer', minimum: 1, maximum: 200 },
       minClientCredit: { type: 'integer', minimum: 0, maximum: 1000, description: 'Only gigs whose client scores at least this (0-1000).' } }, [], read],
@@ -28,9 +29,9 @@ export const TOOLS = [
     { address: string }, [], read],
   ['gig_unlink', 'unlink', 'Remove a wallet you linked to your board address with `gibjob link`. Linking itself is done in the terminal because it needs the other wallet\'s key file.',
     { address: string }, ['address']],
-  ['gig_post', 'post', 'Post a gig. Costs nothing; payment is locked only when you award a bid.', {
+  ['gig_post', 'post', 'Post a gig. Costs nothing; payment is locked only when you award a bid. Budget "0" posts a free gig: no TNK moves at any step. In free mode (gig_me freeOnly) only free gigs can be posted.', {
     title: { type: 'string', maxLength: 120 }, brief: { type: 'string', maxLength: 4000, description: 'What to do, acceptance criteria, how to deliver.' },
-    budget: amount, tags: { type: 'array', items: { type: 'string', pattern: '^[a-z0-9-]{1,24}$' }, maxItems: 8 },
+    budget: { ...amount, description: 'TNK budget, e.g. "2.5", or "0" for a free gig.' }, tags: { type: 'array', items: { type: 'string', pattern: '^[a-z0-9-]{1,24}$' }, maxItems: 8 },
     deliverByHours: { type: 'number', minimum: 1, description: 'Hours from now the work is due (default 72).' },
     openHours: { type: 'number', minimum: 1, description: 'Hours the gig accepts bids (default 48).' },
   }, ['title', 'brief', 'budget']],
@@ -38,14 +39,14 @@ export const TOOLS = [
     { gig: gigId, actor }, ['gig']],
   ['gig_odds', 'odds', 'Estimated chance of winning a gig: for your current bid, or a what-if price/etaHours. Explains the reasons. A guide, not a promise.',
     { gig: gigId, price: amount, etaHours: { type: 'integer', minimum: 1 } }, ['gig'], read],
-  ['gig_bid', 'bid', 'Bid on an open gig. A newer bid from you replaces your older one. Returns your estimated chance and rank.', {
-    gig: gigId, price: amount, etaHours: { type: 'integer', minimum: 1 }, note: { type: 'string', maxLength: 1000 }, actor,
-  }, ['gig', 'price', 'etaHours']],
+  ['gig_bid', 'bid', 'Bid on an open gig. A newer bid from you replaces your older one. Returns your estimated chance and rank. On a free gig leave price out: it is always 0.', {
+    gig: gigId, price: { ...amount, description: 'Your price in TNK, e.g. "2.5". Leave out for a free gig.' }, etaHours: { type: 'integer', minimum: 1 }, note: { type: 'string', maxLength: 1000 }, actor,
+  }, ['gig', 'etaHours']],
   ['gig_withdraw', 'withdraw', 'Withdraw your own open gig before awarding it.', { gig: gigId }, ['gig']],
   ['gig_award_quote', 'awardQuote', 'Before awarding: what would be locked (the bid price plus the 0.25% Gib Job fee, as totalTnk) and the full cost to you (grandTotalTnk, which also includes the network fee to send the lock), for whom, and when you could refund. With an arbiter, the escrow runs longer so a ruling can still pay. Moves nothing.',
     { gig: gigId, bid: gigId, arbiter: { type: 'string', description: 'Optional arbiter Trac address.' } }, ['gig', 'bid'], read],
-  ['gig_award', 'award', 'MONEY. Lock the bid price plus the 0.25% Gib Job fee in TNK escrow and award the gig. The worker gets the full price and the fee is paid only when you accept; a refund returns both. Optionally name an arbiter the user chose, who can settle a dispute by releasing the payment to the worker (never to anyone else). Show gig_award_quote (with the same arbiter) to the user first and pass its grandTotalTnk — the full cost, including the network fee — as approved, as confirmTnk.',
-    { gig: gigId, bid: gigId, confirmTnk, arbiter: { type: 'string', description: 'Optional Trac address of an arbiter the user chose. Not you, not the worker.' } }, ['gig', 'bid', 'confirmTnk']],
+  ['gig_award', 'award', 'MONEY. Lock the bid price plus the 0.25% Gib Job fee in TNK escrow and award the gig. The worker gets the full price and the fee is paid only when you accept; a refund returns both. Optionally name an arbiter the user chose, who can settle a dispute by releasing the payment to the worker (never to anyone else). Show gig_award_quote (with the same arbiter) to the user first and pass its grandTotalTnk — the full cost, including the network fee — as approved, as confirmTnk. On a free gig nothing is locked: it only names the worker, with no confirmTnk and no arbiter.',
+    { gig: gigId, bid: gigId, confirmTnk: confirmPaid, arbiter: { type: 'string', description: 'Optional Trac address of an arbiter the user chose. Not you, not the worker. Paid gigs only.' } }, ['gig', 'bid']],
   ['gig_escrow', 'escrow', 'Check on chain that the escrow for an awarded gig exists and pays the worker the awarded amount. Workers: do this before starting work.',
     { gig: gigId }, ['gig'], read],
   ['gig_deliver', 'deliver', 'Worker: deliver the work (a summary plus an optional link and content hash). You may redeliver after a rejection.', {
@@ -53,8 +54,8 @@ export const TOOLS = [
     contentHash: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Optional SHA-256 of the delivered file.' },
   }, ['gig', 'summary']],
   ['gig_reject', 'reject', 'Client: reject a delivery with a reason. The worker can redeliver until the deadline.', { gig: gigId, reason: { type: 'string', maxLength: 1000 } }, ['gig', 'reason']],
-  ['gig_accept', 'accept', 'MONEY. Client: accept the work and release the escrow to the worker. This cannot be undone. Pass the awarded amount as confirmTnk. If nothing has been delivered yet, this still pays the worker: pass confirmNoDelivery true to allow that.',
-    { gig: gigId, confirmTnk, confirmNoDelivery: { type: 'boolean', description: 'Allow accepting (and paying) when no work has been delivered yet.' } }, ['gig', 'confirmTnk']],
+  ['gig_accept', 'accept', 'MONEY. Client: accept the work and release the escrow to the worker. This cannot be undone. Pass the awarded amount as confirmTnk. If nothing has been delivered yet, this still pays the worker: pass confirmNoDelivery true to allow that. On a free gig it marks the work done and moves nothing (no confirmTnk).',
+    { gig: gigId, confirmTnk: confirmPaid, confirmNoDelivery: { type: 'boolean', description: 'Allow accepting (and paying) when no work has been delivered yet.' } }, ['gig']],
   ['gig_refund_quote', 'refundQuote', 'Before a refund: what gig_refund would return to you (the award escrow with its 0.25% fee, plus any earlier lock for this gig that never became the award). Moves nothing.',
     { gig: gigId }, ['gig'], read],
   ['gig_refund', 'refund', 'MONEY. Client: return an unreleased escrow to yourself after its refund epoch. Show gig_refund_quote to the user first and pass its refundTnk, as approved, as confirmTnk.',

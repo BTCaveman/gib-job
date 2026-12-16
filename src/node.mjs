@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Board, hashOf, units, tnk, REVIEW_GRACE_MS, admit, keepMessages } from './board.mjs';
-import { signMessage, verifyMessage, isAddress } from './protocol.mjs';
+import { signMessage, verifyMessage, isAddress, FREE_RAIL } from './protocol.mjs';
 import { Uptime } from './uptime.mjs';
 import { sealSecret, openSeal } from './arbiter.mjs';
 import { Gossip } from './p2p.mjs';
@@ -54,8 +54,9 @@ export const DEFAULTS = Object.freeze({
   // The app credential comes from the AgentHub secret ROCKET_APP_TOKEN; Gib Job never reads Rocket's files.
   rocket: { port: ROCKET_PORT, app: ROCKET_APP_ID },
   // Mainnet (real TNK) is opt-in: set network to "mainnet". Its settings live here so the testnet ones stay as they are
-  // and switching back is one setting: rpcUrl (a mainnet Trac RPC with native HTLC escrow; required), chainRpcUrl
+  // and switching back is one setting: rpcUrl (a mainnet Trac RPC with native HTLC escrow), chainRpcUrl
   // (defaults to rpcUrl) and maxAwardTnk (default 1). Mainnet always uses the trac-htlc rail, never practice money.
+  // Without rpcUrl, mainnet runs in free mode: free gigs only (budget 0, nothing locked, no RPC needed).
   mainnet: { rpcUrl: null, chainRpcUrl: null, maxAwardTnk: NETWORKS.mainnet.maxAwardTnk },
 });
 
@@ -218,7 +219,7 @@ export class GigNode {
   /** Claim any accepted gig whose payment to this worker has not landed yet (e.g. we were offline). */
   sweep() {
     for (const g of this.board.gigs.values()) {
-      if (g.state === 'completed' && g.award?.worker === this.address && !this.settled.has(g.id)) {
+      if (g.state === 'completed' && !g.award?.free && g.award?.worker === this.address && !this.settled.has(g.id)) {
         this.#autoClaim(g).catch(error => this.#event('claim-failed', g.id, `Claim failed: ${error.message}`));
       }
       if (g.award?.arbiter === this.address && !g.seal) this.#checkSeal(g);
@@ -275,9 +276,10 @@ export class GigNode {
     const gigId = m.type === 'gig' ? m.id : m.body.gig;
     const g = this.board.gigs.get(gigId);
     if (!g) return;
-    if (m.type === 'bid' && g.client === this.address) this.#event('bid', gigId, `New bid on "${g.title}": ${m.body.price} TNK, ${m.body.etaHours}h.`);
+    if (m.type === 'bid' && g.client === this.address) this.#event('bid', gigId, `New ${g.free ? 'offer' : 'bid'} on "${g.title}": ${g.free ? 'free' : m.body.price + ' TNK'}, ${m.body.etaHours}h.`);
     if (m.type === 'award' && m.body.worker === this.address && g.award?.worker === this.address) {
-      this.#event('award', gigId, `You won "${g.title}" for ${m.body.amount} TNK. Verify the escrow before starting.`);
+      this.#event('award', gigId, g.award.free ? `You were picked for the free gig "${g.title}". No payment is involved.`
+        : `You won "${g.title}" for ${m.body.amount} TNK. Verify the escrow before starting.`);
     }
     if (m.type === 'deliver' && g.client === this.address) this.#event('delivery', gigId, `Work delivered on "${g.title}". Review it, then accept or reject.`);
     if (m.type === 'reject' && g.award?.worker === this.address) this.#event('rejected', gigId, `Delivery rejected on "${g.title}": ${m.body.reason}`);
@@ -300,6 +302,7 @@ export class GigNode {
     }
     // Gossip can deliver the accept before the award, so react to the gig's state, not the message type.
     if (g.state === 'completed' && g.award?.worker === this.address && !this.events.some(e => e.kind === 'accepted' && e.gig === gigId)) {
+      if (g.award.free) { this.#event('accepted', gigId, `"${g.title}" accepted. It was a free gig, so there is nothing to claim.`); return; }
       this.#event('accepted', gigId, `"${g.title}" ${g.accept.byRuling ? 'was ruled in your favour by the arbiter' : 'accepted'}. Claiming ${g.award.amount} TNK.`);
       this.#autoClaim(g).catch(error => this.#event('claim-failed', gigId, `Claim failed: ${error.message}`));
     }
@@ -309,7 +312,7 @@ export class GigNode {
   // The client's accept reveals the preimage. Anyone can submit the claim and the funds
   // always go to the worker, so the worker claims too in case the client's claim did not land.
   async #autoClaim(g) {
-    if (this.claiming.has(g.id) || !this.rail) return;
+    if (this.claiming.has(g.id) || !this.rail || g.award?.free) return;
     this.claiming.add(g.id);
     try {
       const escrow = await this.rail.get(g.award.lockId);
@@ -351,6 +354,17 @@ export class GigNode {
 
   #mainnet() { return String(this.config.network).startsWith('mainnet'); }
 
+  /** Free mode: no settlement rail (mainnet without an HTLC RPC), so only free gigs can be posted, bid on and awarded. */
+  get freeOnly() { return !this.rail; }
+
+  #needRail(what) {
+    if (!this.rail) {
+      throw new Error(`${what} needs TNK escrow, and this node runs in free mode (no mainnet Trac RPC with native HTLC yet). ` +
+        'Only free gigs work until the user sets mainnet.rpcUrl.');
+    }
+    return this.rail;
+  }
+
   // ---------- read ----------
 
   async me() {
@@ -358,7 +372,7 @@ export class GigNode {
     let railError;
     try { balance = await this.rail?.balance(this.address); } catch (error) { railError = error.message; }
     return {
-      address: this.address, network: this.config.network, rail: this.rail?.name ?? 'none',
+      address: this.address, network: this.config.network, rail: this.rail?.name ?? 'none', freeOnly: this.freeOnly,
       balanceTnk: balance, ...(railError && { railError }), peers: this.gossip?.peerCount ?? 0,
       gigs: this.board.gigs.size, limits: this.config.limits, reputation: this.board.reputation(this.address),
       credit: this.#creditBrief(this.address),
@@ -380,8 +394,8 @@ export class GigNode {
       ...g, you: role(g, this.address), competition: this.board.competition(gig),
       clientCredit: this.#creditBrief(g.client),
       bids: g.bids.map(b => ({ ...b, credit: this.#creditBrief(b.worker) })),
-      ...(g.state === 'completed' && { payment: this.settlements[gig] ?? { status: 'unchecked' } }),
-      ...(g.award && this.refunds[gig]?.lockId === g.award.lockId && { refunded: { at: this.refunds[gig].at, tx: this.refunds[gig].tx } }),
+      ...(g.state === 'completed' && { payment: g.award.free ? { status: 'free' } : this.settlements[gig] ?? { status: 'unchecked' } }),
+      ...(g.award?.lockId && this.refunds[gig]?.lockId === g.award.lockId && { refunded: { at: this.refunds[gig].at, tx: this.refunds[gig].tx } }),
     };
     delete view.bidHistory;
     if (view.accept) view.accept = { ...view.accept, preimage: undefined, released: true };
@@ -676,7 +690,7 @@ export class GigNode {
     try {
       for (const g of this.board.gigs.values()) {
         if (checked >= limit) break;
-        if (g.state !== 'completed') continue;
+        if (g.state !== 'completed' || g.award.free) continue; // a free gig has no payment to check
         const previous = this.settlements[g.id];
         if (previous && (SETTLEMENT_FINAL.has(previous.status) || Date.now() - previous.checkedAt < SETTLEMENT_RECHECK_MS)) continue;
         let record;
@@ -720,7 +734,7 @@ export class GigNode {
     ];
     const tone = { open: 'ok', completed: 'ok', withdrawn: 'warn', expired: 'warn' };
     const row = g => ({ title: g.title, phase: { text: g.phase, tone: tone[g.phase] ?? (g.phase.endsWith('overdue') ? 'bad' : undefined) },
-      budget: (g.amountTnk ?? g.budgetTnk) + ' TNK', credit: `${g.clientCredit.score} ${g.clientCredit.tier}`, bids: crowd(this.board.competition(g.id)), you: g.you, id: g.id.slice(0, 12) });
+      budget: g.free ? 'Free' : (g.amountTnk ?? g.budgetTnk) + ' TNK', credit: `${g.clientCredit.score} ${g.clientCredit.tier}`, bids: crowd(this.board.competition(g.id)), you: g.you, id: g.id.slice(0, 12) });
     switch (name) {
       case 'you': {
         const me = await this.me();
@@ -729,13 +743,14 @@ export class GigNode {
           : social.state === 'confirmed' ? `Linked${social.handle ? ' · @' + social.handle : ''}`
           : 'Claimed: add your Gib Job page to your Rocket profile links';
         return { panel: {
-          lead: { value: me.balanceTnk ?? '—', unit: 'TNK', caption: me.rail === 'mock' ? 'Practice balance (mock rail, not real TNK)' : this.#mainnet() ? 'Mainnet balance (real TNK)' : 'Testnet balance' },
+          lead: { value: me.balanceTnk ?? '—', unit: 'TNK', caption: this.freeOnly ? 'Free mode: balance needs a mainnet RPC' : me.rail === 'mock' ? 'Practice balance (mock rail, not real TNK)' : this.#mainnet() ? 'Mainnet balance (real TNK)' : 'Testnet balance' },
           text: me.rail === 'mock' ? 'Practice mode. Switch to the trac-htlc rail for real testnet escrow.'
+            : this.freeOnly ? 'Mainnet, free gigs only: no TNK moves until a mainnet Trac RPC with HTLC escrow is set (mainnet.rpcUrl).'
             : this.#mainnet() ? 'Mainnet: awards lock real TNK. Send TNK to this address to fund them.' : 'Send test TNK to this address to fund awards.',
           items: [
             { label: 'Board identity / Trac address', value: me.address, mono: true, copy: true, wrap: true },
-            { label: 'Rail', value: me.rail }, { label: 'Network', value: me.network },
-            { label: 'Award limit', value: me.limits.maxAwardTnk + ' TNK' },
+            { label: 'Rail', value: this.freeOnly ? 'none (free gigs only)' : me.rail }, { label: 'Network', value: me.network },
+            { label: 'Award limit', value: this.freeOnly ? '— (free gigs only)' : me.limits.maxAwardTnk + ' TNK' },
             { label: 'Your credit score', value: `${me.credit.score} · ${me.credit.tier}${me.credit.capped ? ' (needs trusted counterparties)' : ''}` },
             { label: 'Worker record', value: `${me.reputation.asWorker.completed} done · ${me.reputation.asWorker.rating ?? '–'}★` },
             { label: 'Client record', value: `${me.reputation.asClient.completed} paid · ${me.reputation.asClient.rating ?? '–'}★` },
@@ -760,9 +775,16 @@ export class GigNode {
         throw new Error(`${name} must be a number of hours between 0 and 8760.`);
       }
     }
+    budget = String(budget);
+    const free = /^0(\.0*)?$/.test(budget);
+    if (free) budget = '0';
+    else if (this.freeOnly) {
+      throw new Error('This node runs in free mode (mainnet without a Trac RPC that serves HTLC escrow), so it can post only free gigs: use budget 0. ' +
+        'Paid gigs work once the user sets mainnet.rpcUrl.');
+    }
     const now = Date.now();
     const m = this.#publish('gig', {
-      title, brief, budget: String(budget), tags,
+      title, brief, budget, tags,
       deliverBy: now + Math.round(deliverByHours * HOUR), expiresAt: now + Math.round(openHours * HOUR),
     });
     return summary(this.#gig(m.id), this.address);
@@ -794,10 +816,21 @@ export class GigNode {
       throw new Error(`This client's credit score is ${clientCredit.score} (${clientCredit.tier}), below your credit.minClientScore of ${minClient}. ` +
         'See gig_credit for the reasons. Only the user may lower the minimum.');
     }
+    if (g.free) {
+      if (price !== undefined && !/^0(\.0*)?$/.test(String(price))) throw new Error('This is a free gig: there is no price to offer (leave price out, or pass 0).');
+      price = '0';
+    } else {
+      if (price === undefined) throw new Error('Pass your price in TNK.');
+      if (/^0(\.0*)?$/.test(String(price))) throw new Error('This gig pays TNK: offer a price above 0.');
+      if (this.freeOnly) {
+        throw new Error('This gig pays TNK in escrow, and this node runs in free mode (no mainnet Trac RPC with HTLC), so it could not check ' +
+          'the escrow or claim the payment. Bid on free gigs, or ask the user to set mainnet.rpcUrl.');
+      }
+    }
     const m = this.#publish('bid', { gig, price: String(price), etaHours, note, actor });
     let odds = null;
     try { odds = estimateOdds(this.board, gig, this.address); } catch {}
-    return { bid: m.id, gig, price: String(price), etaHours, chance: odds?.chance ?? null, rank: odds?.rank ?? null, clientCredit,
+    return { bid: m.id, gig, price: String(price), ...(g.free && { free: true }), etaHours, chance: odds?.chance ?? null, rank: odds?.rank ?? null, clientCredit,
       competition: this.board.competition(gig) };
   }
 
@@ -816,6 +849,8 @@ export class GigNode {
     if (g.state !== 'open') throw new Error(`This gig is ${g.phase}; only open gigs can be awarded.`);
     const b = g.bids.find(x => x.id === bid);
     if (!b) throw new Error('Unknown bid for this gig.');
+    if (g.free) return this.#freeAwardCheck(g, b, arbiter);
+    this.#needRail('Awarding a paid gig');
     if (units(b.price) > units(this.config.limits.maxAwardTnk)) {
       throw new Error(`This bid (${b.price} TNK) is above your limit of ${this.config.limits.maxAwardTnk} TNK. Raise limits.maxAwardTnk in config.json to allow it.`);
     }
@@ -856,6 +891,24 @@ export class GigNode {
     };
   }
 
+  // A free award: the same credit gate as a paid one, no money, no lock and no arbiter.
+  async #freeAwardCheck(g, b, arbiter) {
+    if (arbiter !== undefined) throw new Error('A free gig has no escrow, so it cannot name an arbiter. A dispute is still a public record.');
+    await this.refreshServiceScores({ addresses: [b.worker] }).catch(() => {});
+    const workerCredit = this.#creditBrief(b.worker);
+    const minWorker = Number(this.config.credit?.minWorkerScore ?? 0);
+    if (minWorker && workerCredit.score < minWorker) {
+      throw new Error(`This worker's credit score is ${workerCredit.score} (${workerCredit.tier}), below your credit.minWorkerScore of ${minWorker}. ` +
+        'See gig_credit for the reasons. Only the user may lower the minimum.');
+    }
+    const workUntil = Math.max(g.deliverBy, Date.now() + b.etaHours * HOUR);
+    return {
+      gig: g.id, bid: b.id, worker: b.worker, workerCredit, free: true, rail: FREE_RAIL, amountTnk: '0', feeTnk: '0', totalTnk: '0', grandTotalTnk: '0',
+      deliverBy: new Date(workUntil).toISOString(),
+      explain: `A free gig: hiring ${short(b.worker)} locks nothing and costs nothing, and accepting their work pays nothing. No TNK moves.`,
+    };
+  }
+
   // The platform fee for a price: 0.25% on top, paid to Gib Job's address for this wallet's network.
   #fee(price) {
     const recipient = feeRecipientFor(this.address);
@@ -871,6 +924,12 @@ export class GigNode {
     }
     this.awarding.add(gig);
     try {
+      const g = this.#gig(gig);
+      if (g.free) {
+        const quote = await this.awardQuote({ gig, bid, arbiter }); // checks the gig is open, the bid and the credit gate
+        this.#publish('award', { gig, bid, worker: quote.worker, rail: FREE_RAIL });
+        return { ...summary(this.#gig(gig), this.address), free: true, lockedTnk: '0' };
+      }
       // A lock from an earlier attempt (timeout or crash) may exist. Never lock twice for one gig.
       const pending = this.vault[gig];
       if (pending?.lockId) {
@@ -950,6 +1009,11 @@ export class GigNode {
     const g = this.#gig(gig);
     if (!g.award) throw new Error('This gig has not been awarded yet.');
     const a = g.award;
+    if (a.free) {
+      return { gig, ok: true, free: true, status: 'FREE', worker: a.worker, clientCredit: this.#creditBrief(g.client), problems: [],
+        warnings: ['A free gig: there is no escrow and no payment. Work on it only if you are happy to do it for free.'] };
+    }
+    this.#needRail('Checking an escrow');
     const onChain = await this.rail.get(a.lockId);
     const problems = [];
     if (a.rail !== this.rail.name) problems.push(`Award uses rail "${a.rail}" but this node uses "${this.rail.name}".`);
@@ -1009,6 +1073,14 @@ export class GigNode {
     const g = this.#gig(gig);
     if (g.client !== this.address) throw new Error('Only the client can accept.');
     if (!['awarded', 'delivered', 'rejected', 'disputed'].includes(g.state)) throw new Error(`This gig is ${g.state}.`);
+    if (g.award.free) {
+      if (g.deliveries.length === 0 && confirmNoDelivery !== true) {
+        throw new Error('No work has been delivered for this gig yet. If you really mean to accept it as done, pass confirmNoDelivery: true.');
+      }
+      this.#publish('accept', { gig });
+      return { ...summary(this.#gig(gig), this.address), free: true, paidTnk: '0' };
+    }
+    this.#needRail('Accepting a paid gig');
     // Accepting pays the worker even if they have delivered nothing yet; make the client confirm that on purpose.
     if (g.deliveries.length === 0 && confirmNoDelivery !== true) {
       throw new Error('No work has been delivered for this gig yet. Accepting now still pays the worker in full. ' +
@@ -1054,6 +1126,7 @@ export class GigNode {
   refundQuote({ gig }) {
     const g = this.#gig(gig);
     if (g.client !== this.address) throw new Error('Only the client can refund.');
+    if (g.free) throw new Error('This is a free gig: nothing was locked, so there is nothing to refund.');
     const lockUnits = (amount, feeTnk) => units(amount) + (feeTnk !== undefined ? units(feeTnk) : feeRecipientFor(this.address) ? feeUnits(units(amount)) : 0n);
     const locks = [];
     if (g.award) locks.push({ lockId: g.award.lockId, totalTnk: tnk(lockUnits(g.award.amount, this.vault[gig]?.lockId === g.award.lockId ? this.vault[gig].feeTnk : undefined)) });
@@ -1066,6 +1139,8 @@ export class GigNode {
   async refund({ gig }) {
     const g = this.#gig(gig);
     if (g.client !== this.address) throw new Error('Only the client can refund.');
+    if (g.free) throw new Error('This is a free gig: nothing was locked, so there is nothing to refund.');
+    this.#needRail('A refund');
     const staleForGig = this.#staleLocks(gig, g);
     if (!g.award && staleForGig.length === 0) throw new Error('Nothing was locked for this gig.');
     const refundLock = async lockId => {
@@ -1141,6 +1216,7 @@ export class GigNode {
       this.#publish('ruling', { gig, decision, ...(note && { note }) });
       return { ...summary(this.#gig(gig), this.address), decision };
     }
+    this.#needRail('A ruling that pays the worker');
     const preimage = openSeal(g.award.sealed, this.wallet);
     if (!preimage || hashOf(preimage) !== g.award.hashLock) throw new Error('The sealed release secret does not open or does not match the escrow.');
     const escrow = await this.rail.get(g.award.lockId);
@@ -1194,7 +1270,7 @@ function role(g, me) {
 
 function summary(g, me) {
   return {
-    id: g.id, title: g.title, phase: g.phase, budgetTnk: g.budget, tags: g.tags,
+    id: g.id, title: g.title, phase: g.phase, budgetTnk: g.budget, ...(g.free && { free: true }), tags: g.tags,
     client: g.client, you: role(g, me), bids: g.bids.length,
     lowestBidTnk: g.bids.length ? tnk(g.bids.map(b => units(b.price)).reduce((a, b) => (b < a ? b : a))) : null,
     awardedTo: g.award?.worker ?? null, amountTnk: g.award?.amount ?? null,

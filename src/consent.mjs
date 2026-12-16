@@ -10,6 +10,11 @@ const sameAmount = (a, b) => {
 export async function checkConsent(call, method, args) {
   if (!['award', 'accept', 'refund', 'rule'].includes(method)) return;
   if (method === 'rule' && args.decision !== 'worker') return; // a ruling for the client moves nothing
+  // A free gig moves no TNK at all (award, accept), so there is nothing to confirm. Refunding one fails on its own.
+  if (method === 'award' || method === 'accept') {
+    const gig = await call('get', { gig: args.gig });
+    if (gig?.free) return;
+  }
   if (args.confirmTnk === undefined) throw new Error('This tool moves TNK. Show the full cost to the user and pass the approved amount as confirmTnk.');
   let expected;
   if (method === 'award') {

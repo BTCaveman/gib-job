@@ -140,7 +140,7 @@ export function gigPostText({ gig, topic, credit, note }) {
   const tags = (gig.tags ?? []).slice(0, 4).map(t => '#' + t.replace(/-/g, '')).join(' ');
   const who = credit ? `Client credit ${credit.score} (${credit.tier}).` : '';
   const tail = [`Bid with Gib Job on AgentHub: gibjob:${topic}/${gig.id}`, gigLinkFor(topic, gig.id)].join('\n');
-  const head = [`Gig: ${cleanText(gig.title, 120)}`, `${gig.budget} TNK, due ${due}. ${who}`.trim(),
+  const head = [`Gig: ${cleanText(gig.title, 120)}`, `${gig.budget === '0' ? 'Free gig' : gig.budget + ' TNK'}, due ${due}. ${who}`.trim(),
     note ? cleanText(note, 140) : null, tags || null].filter(Boolean).join('\n');
   const room = 500 - tail.length - 1;
   return (head.length > room ? head.slice(0, room - 1) + '…' : head) + '\n' + tail;

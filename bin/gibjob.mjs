@@ -31,9 +31,8 @@ export function buildRail(config, wallet) {
   }
   if (config.network === 'mainnet' && rail.type !== 'trac-htlc') throw new Error('Mainnet runs only on the trac-htlc rail.');
   if (rail.type === 'trac-htlc') {
-    if (config.network === 'mainnet' && !rail.rpcUrl) {
-      throw new Error('Mainnet needs a mainnet Trac RPC with native HTLC escrow: gibjob config mainnet.rpcUrl <url>');
-    }
+    // Mainnet without an RPC runs in free mode: free gigs only, no escrow, nothing to connect to.
+    if (config.network === 'mainnet' && !rail.rpcUrl) return null;
     return new HtlcRail({ rpcUrl: rail.rpcUrl, wallet, config: htlcConfig({ network: config.network, networkId: rail.networkId }), epochMs: rail.epochMs });
   }
   throw new Error(`Unknown rail type "${rail.type}". Use "mock" or "trac-htlc".`);
@@ -59,7 +58,8 @@ async function start() {
   if (created) console.log(`Created a new Trac wallet: ${wallet.address}`);
   const rail = buildRail(config, wallet);
   // Each network keeps its own board, escrow vault and records; the wallet key is shared (testtrac1… / trac1…).
-  const node = new GigNode({ data: nodeData(config), wallet, rail, config: { ...config, network: `${config.network}:${rail.name}` } });
+  // Free mode joins the board mainnet paid gigs use (trac-htlc), so nobody has to move when escrow arrives.
+  const node = new GigNode({ data: nodeData(config), wallet, rail, config: { ...config, network: `${config.network}:${rail?.name ?? 'trac-htlc'}` } });
   await node.start();
   let control;
   let dashboard;
@@ -93,7 +93,9 @@ async function start() {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   node.gossip?.on('peers', count => console.log(`peers: ${count}`));
-  console.log(`Gib Job ${VERSION} running. Address ${wallet.address}. Rail ${rail.name}${rail.name === 'mock' ? ' (practice money, not real TNK)' : ''}. Network ${node.config.network}.` +
+  const railText = !rail ? 'none: free mode, free gigs only (set mainnet.rpcUrl for paid gigs)'
+    : rail.name + (rail.name === 'mock' ? ' (practice money, not real TNK)' : '');
+  console.log(`Gib Job ${VERSION} running. Address ${wallet.address}. Rail ${railText}. Network ${node.config.network}.` +
     (dashboard ? ` Dashboard on 127.0.0.1:${dashboard.port} (open it with: gibjob open).` : ''));
 }
 
@@ -102,7 +104,8 @@ async function status() {
   if (!running) {
     const config = loadConfig(data);
     const address = existsSync(walletFile(data)) ? (await loadWallet(data, { network: config.network }).catch(() => null))?.address : null;
-    return { running: false, version: VERSION, data, network: config.network, address, rail: config.rail.type };
+    const freeOnly = config.network === 'mainnet' && !config.rail.rpcUrl;
+    return { running: false, version: VERSION, data, network: config.network, address, rail: freeOnly ? 'none' : config.rail.type, freeOnly };
   }
   const me = await callControl(data, 'me');
   return { running: true, version: VERSION, data, ...me };

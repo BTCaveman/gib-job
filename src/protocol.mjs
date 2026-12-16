@@ -25,6 +25,11 @@ export const SEALED_HEX = 160; // crypto_box_seal of a 32-byte secret: 32 + 48 b
 // so nobody can claim someone else's standing (for example a Trac-whitelisted validator wallet).
 // Self-declared: who will do the work. Unverifiable on an open network; shown as declared.
 export const ACTORS = ['agent', 'human', 'team'];
+// Free gigs (v0.11): budget "0". Bids on them are "0", the award names rail "free" and locks nothing (no lock ID,
+// hash lock, amount or arbiter), and the accept carries no release secret. No TNK moves and no RPC is needed, so they
+// run anywhere, including mainnet before it serves HTLC escrow. Nodes before 0.11 refuse them.
+export const FREE_RAIL = 'free';
+export const isFree = value => value === '0';
 
 const HEX64 = /^[a-f0-9]{64}$/;
 const AMOUNT = /^(0|[1-9]\d{0,11})(\.\d{1,18})?$/;
@@ -117,9 +122,10 @@ function str(value, name, max, { optional = false, min = 1 } = {}) {
 function int(value, name, min, max) {
   if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`${name} must be an integer ${min}-${max}.`);
 }
-function amount(value, name) {
+function amount(value, name, { free = false } = {}) {
+  if (free && value === '0') return; // exactly "0": a free gig or a bid on one
   if (typeof value !== 'string' || !AMOUNT.test(value) || /^0(\.0*)?$/.test(value)) {
-    throw new Error(`${name} must be a positive TNK amount like "2.5".`);
+    throw new Error(`${name} must be a positive TNK amount like "2.5"${free ? ', or "0" for free' : ''}.`);
   }
 }
 function hex64(value, name) {
@@ -141,7 +147,7 @@ const BODY = {
     only(b, ['title', 'brief', 'budget', 'tags', 'deliverBy', 'expiresAt']);
     str(b.title, 'title', 120);
     str(b.brief, 'brief', 4000);
-    amount(b.budget, 'budget');
+    amount(b.budget, 'budget', { free: true });
     if (b.tags !== undefined) {
       if (!Array.isArray(b.tags) || b.tags.length > 8) throw new Error('tags must be up to 8 items.');
       for (const tag of b.tags) if (typeof tag !== 'string' || !/^[a-z0-9-]{1,24}$/.test(tag)) throw new Error('tags are lowercase words.');
@@ -155,14 +161,22 @@ const BODY = {
   },
   bid(b) {
     only(b, ['gig', 'price', 'etaHours', 'note', 'actor']);
-    hex64(b.gig, 'gig'); amount(b.price, 'price'); int(b.etaHours, 'etaHours', 1, 24 * 90);
+    hex64(b.gig, 'gig'); amount(b.price, 'price', { free: true }); int(b.etaHours, 'etaHours', 1, 24 * 90);
     str(b.note, 'note', 1000, { optional: true }); actor(b.actor);
   },
   withdraw(b) { only(b, ['gig']); hex64(b.gig, 'gig'); },
   award(b) {
     only(b, ['gig', 'bid', 'worker', 'rail', 'lockId', 'hashLock', 'amount', 'refundEpoch', 'arbiter', 'sealed']);
     hex64(b.gig, 'gig'); hex64(b.bid, 'bid'); address(b.worker, 'worker');
-    str(b.rail, 'rail', 32); hex64(b.lockId, 'lockId'); hex64(b.hashLock, 'hashLock');
+    str(b.rail, 'rail', 32);
+    if (b.rail === FREE_RAIL) {
+      // A free award locks nothing: no escrow fields, and no arbiter (there is no secret to release).
+      for (const key of ['lockId', 'hashLock', 'amount', 'refundEpoch', 'arbiter', 'sealed']) {
+        if (b[key] !== undefined) throw new Error(`A free award has no ${key}.`);
+      }
+      return;
+    }
+    hex64(b.lockId, 'lockId'); hex64(b.hashLock, 'hashLock');
     amount(b.amount, 'amount');
     if (typeof b.refundEpoch !== 'string' || !/^\d{1,20}$/.test(b.refundEpoch)) throw new Error('refundEpoch must be an integer string.');
     if ((b.arbiter === undefined) !== (b.sealed === undefined)) throw new Error('arbiter and sealed go together.');
@@ -197,7 +211,10 @@ const BODY = {
   },
   accept(b) {
     only(b, ['gig', 'preimage', 'claimTx']);
-    hex64(b.gig, 'gig'); hex64(b.preimage, 'preimage');
+    hex64(b.gig, 'gig');
+    // A free gig's accept carries no release secret (the board checks which kind of gig it is).
+    if (b.preimage !== undefined) hex64(b.preimage, 'preimage');
+    else if (b.claimTx !== undefined) throw new Error('A claimTx goes with a preimage.');
     if (b.claimTx !== undefined) hex64(b.claimTx, 'claimTx');
   },
   reject(b) { only(b, ['gig', 'reason']); hex64(b.gig, 'gig'); str(b.reason, 'reason', 1000); },

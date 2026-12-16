@@ -8,6 +8,8 @@
 //     for the gig, for the awarded amount). Unverified completions count a little. A payment proven false on chain
 //     (escrow refunded, mismatched, or missing for a day) counts for nothing and against the client, and a gig paid
 //     on a practice rail (test coins, no real money) counts for nothing: both would otherwise be free to fake.
+//     A free gig (budget 0, nothing locked) counts a little, like an unverified one but less: real work may have
+//     changed hands, yet no payment backs it.
 //   - An address with no trusted counterparty is capped at 549 ("new"), however good its record looks.
 //   - Chain standing, read from the Trac network: an address Trac has whitelisted (directly or through a wallet it
 //     proved it controls) gets a bonus, is not capped, and passes on half trust like an anchor, because Trac's
@@ -20,9 +22,10 @@ const HOP = 0.5;              // share of trust kept per hop
 const MAX_HOPS = 4;
 const BASE_WEIGHT = 0.1;      // how much a gig counts when the counterparty is not trusted at all
 const UNVERIFIED = 0.3;       // weight of a completed gig whose payment is not verified on chain
+const FREE = 0.1;             // weight of a completed free gig (no payment to verify)
 const HOUR = 3_600_000;
 // How much a completed gig counts, by what the chain says about its payment (see paymentClass).
-const PAYMENT_WEIGHT = Object.freeze({ verified: 1, unverified: UNVERIFIED, disproved: 0, practice: 0 });
+const PAYMENT_WEIGHT = Object.freeze({ verified: 1, unverified: UNVERIFIED, disproved: 0, practice: 0, free: FREE });
 // An escrow that is still missing this long after the first check never existed: an RPC that is behind catches up
 // in minutes, not a day.
 export const MISSING_DISPROVED_MS = 24 * HOUR;
@@ -76,7 +79,7 @@ export class CreditModel {
     for (const o of this.outcomes) {
       o.recency = 0.5 ** (Math.max(0, now - o.at) / DAY / HALF_LIFE_DAYS);
       if (o.kind === 'completed') {
-        const kind = payment ? payment(o.gig) : (verified(o.gig) === true ? 'verified' : 'unverified');
+        const kind = o.free ? 'free' : payment ? payment(o.gig) : (verified(o.gig) === true ? 'verified' : 'unverified');
         o.payment = Object.hasOwn(PAYMENT_WEIGHT, kind) ? kind : 'unverified';
         o.verified = o.payment === 'verified';
         const settled = PAYMENT_WEIGHT[o.payment] * o.recency;
@@ -123,7 +126,7 @@ export class CreditModel {
     const trust = this.#trustWithout(address);
     const mine = this.byAddress.get(address) ?? [];
     let goods = 0, bads = 0, ratedWeight = 0, ratingSum = 0, volume = 0, firstCompleted = null;
-    const counts = { completed: 0, verified: 0, missed: 0, unpaid: 0, conflicting: 0, disputesLost: 0, disproved: 0, practice: 0, counterparties: 0, trustedCounterparties: 0 };
+    const counts = { completed: 0, verified: 0, free: 0, missed: 0, unpaid: 0, conflicting: 0, disputesLost: 0, disproved: 0, practice: 0, counterparties: 0, trustedCounterparties: 0 };
     const counterparties = new Set();
     for (const o of mine) {
       const asWorker = o.worker === address;
@@ -137,9 +140,10 @@ export class CreditModel {
       } else if (o.kind === 'completed') {
         counts.completed++;
         if (o.verified) counts.verified++;
+        if (o.payment === 'free') counts.free++;
         counterparties.add(other);
         // How much this gig counts: how trusted the other side is, whether the payment is verified, how recent.
-        const weight = (BASE_WEIGHT + (1 - BASE_WEIGHT) * Math.min(1, trust.get(other) ?? 0)) * (o.verified ? 1 : UNVERIFIED) * o.recency;
+        const weight = (BASE_WEIGHT + (1 - BASE_WEIGHT) * Math.min(1, trust.get(other) ?? 0)) * (o.verified ? 1 : o.payment === 'free' ? FREE : UNVERIFIED) * o.recency;
         goods += weight;
         volume += weight * Number(units(o.amount) / 10n ** 12n) / 1e6;
         const rating = asWorker ? o.workerRating : o.clientRating;
@@ -223,7 +227,8 @@ function reasons(c, f, capped, isAnchor) {
   if (!c.completed && !c.missed && !c.unpaid && !c.conflicting && !c.disputesLost && !c.disproved) out.push('No finished gigs yet, so this is the starting score for a new address.');
   if (c.completed) {
     out.push(`${c.completed} completed gig${c.completed === 1 ? '' : 's'}, ${c.verified} with payment verified on chain.`);
-    if (c.verified < c.completed) out.push('Unverified completions count only a little: the payment could not be confirmed on this node\'s rail.');
+    if (c.free) out.push(`${c.free} of them free (no payment): they count only a little.`);
+    if (c.verified + c.free < c.completed) out.push('Unverified completions count only a little: the payment could not be confirmed on this node\'s rail.');
   }
   if (c.disproved) out.push(`${c.disproved} gig${c.disproved === 1 ? '' : 's'} marked paid, but the chain shows no such payment (escrow refunded, different, or missing): counted for nothing, and against the client.`);
   if (c.practice) out.push(`${c.practice} practice gig${c.practice === 1 ? '' : 's'} paid with test coins on another rail: not counted, since no real money moved.`);

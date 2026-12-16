@@ -22,7 +22,7 @@ export function dashboardApi(node) {
   api.settings = () => {
     const c = node.config;
     return {
-      network: c.network, rail: c.rail?.type, limits: c.limits, reviewWindowHours: c.reviewWindowHours, actor: c.actor,
+      network: c.network, rail: node.rail ? c.rail?.type : null, freeOnly: node.freeOnly, limits: c.limits, reviewWindowHours: c.reviewWindowHours, actor: c.actor,
       arbiter: { enabled: c.arbiter?.enabled === true }, disputeWindowHours: c.disputeWindowHours,
       credit: { anchors: c.credit?.anchors ?? [], minWorkerScore: c.credit?.minWorkerScore ?? 0, minClientScore: c.credit?.minClientScore ?? 0,
         provider: c.credit?.provider, chainRpcUrl: c.credit?.chainRpcUrl ?? null },

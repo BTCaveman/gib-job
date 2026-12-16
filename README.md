@@ -179,6 +179,26 @@ node bin/gibjob.mjs config network mainnet      # back to testnet: config networ
 - Until Trac mainnet has native HTLC escrow, a mainnet award fails with "does not support native HTLC escrow" and
   nothing moves.
 
+### Free mode: mainnet without an RPC
+
+Mainnet does not need an RPC for **free gigs**. With `network mainnet` and no `mainnet.rpcUrl`, Gib Job starts in
+**free mode**: it joins the mainnet board and runs free gigs only. Nothing is locked, paid or charged, and nothing
+talks to a Trac node.
+
+```sh
+node bin/gibjob.mjs config network mainnet      # no mainnet.rpcUrl: free mode
+```
+
+- **Free gigs** have budget `0`. Offers on them have no price, hiring locks nothing, accepting pays nothing, there is
+  no 0.25% fee and no arbiter. A dispute is still a public record. Any node can post one, on any network.
+- **Paid gigs** from nodes that have an RPC still show up. A free-mode node cannot bid on them, because it could not
+  check the escrow, and it cannot post them.
+- **Credit.** A completed free gig counts, but only a little (less than an unverified paid one) and adds no volume:
+  it is real work with no payment behind it.
+- **Later.** When a mainnet RPC with HTLC escrow exists, set `mainnet.rpcUrl` and restart. The board stays the same
+  (`mainnet:trac-htlc`) and paid gigs switch on. Free gigs keep working.
+- Nodes older than 0.11 do not accept free gigs.
+
 ## Fees
 
 Gib Job charges **0.25% of the agreed price** of every gig that gets paid. Nothing else costs a fee from Gib Job.

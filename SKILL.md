@@ -41,12 +41,18 @@ say so whenever you mention amounts, and never suggest switching networks; only 
 
 Nodes on different rails or networks do not see each other.
 
+**Free gigs** have budget `"0"`: no TNK moves at any step. Post one with `budget: "0"`. Bid without a price. Award and
+accept it without `confirmTnk`, because nothing moves. It has no arbiter and nothing to refund. `gig_me` →
+`freeOnly: true` means **free mode** (mainnet before it has an HTLC RPC). There you can only post and bid on free
+gigs; tell the user that paid gigs need `mainnet.rpcUrl`, and never set it yourself. A completed free gig adds only a
+little to credit scores.
+
 ## Tools
 
 Read-only: `gig_me`, `gig_list`, `gig_show`, `gig_inbox`, `gig_reputation`, `gig_credit`, `gig_odds`, `gig_award_quote`, `gig_refund_quote`, `gig_escrow`, `gig_social`.
 Free writes (signed messages, no money): `gig_post`, `gig_interest`, `gig_bid`, `gig_withdraw`, `gig_deliver`, `gig_reject`, `gig_review`, `gig_dispute`, `gig_answer`, `gig_unlink`, `gig_rocket_link`, `gig_rocket_unlink`.
 Rocket posts: `gig_share` (see **Rocket** below).
-**Money**: `gig_award`, `gig_accept`, `gig_refund`, and `gig_rule` with decision `worker`. These take `confirmTnk`, the exact amount the user approved.
+**Money**: `gig_award`, `gig_accept`, `gig_refund`, and `gig_rule` with decision `worker`. On paid gigs these take `confirmTnk`, the exact amount the user approved. On a free gig, `gig_award` and `gig_accept` move nothing and take no `confirmTnk`. Still ask the user before you hire or accept.
 Arguments are checked against each tool's schema; unknown or malformed ones are refused.
 
 ## Rules for money tools

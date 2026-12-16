@@ -3,6 +3,7 @@
 // one of its messages arrives, so a bid seen before its gig simply waits.
 import { createHash } from 'node:crypto';
 import { decimalStringToBigInt, bigIntToDecimalString } from 'trac-msb/src/utils/amountSerialization.js';
+import { FREE_RAIL, isFree } from './protocol.mjs';
 
 export const units = value => decimalStringToBigInt(value, 18);
 export const tnk = value => {
@@ -74,14 +75,15 @@ export class Board {
     const g = {
       id: gigId, client: root.author, postedAt: root.at, ...root.body, tags: root.body.tags ?? [],
       state: 'open', bids: [], bidHistory: new Map(), interested: [], award: null, deliveries: [], rejections: [], accept: null, reviews: [], ignored: 0,
-      dueBy: root.body.deliverBy, seal: null, dispute: null, answer: null, ruling: null,
+      dueBy: root.body.deliverBy, seal: null, dispute: null, answer: null, ruling: null, free: isFree(root.body.budget),
     };
     // Timestamps are chosen by authors, so a client could backdate a withdraw to before their own award and erase it
     // (keeping delivered work off their record). A client who signed an award cannot withdraw. Awards that lock
     // different escrows are conflicting promises: the first one replayed stands and the gig is marked.
     const clientAwards = all.filter(m => m.type === 'award' && m.author === g.client);
     g.awardSigned = clientAwards.length > 0;
-    g.conflictingAwards = new Set(clientAwards.map(m => m.body.lockId)).size > 1;
+    // A free award locks nothing, so the hired bid stands in for the escrow it would have named.
+    g.conflictingAwards = new Set(clientAwards.map(m => m.body.lockId ?? `${FREE_RAIL}:${m.body.bid}`)).size > 1;
     for (const m of all.filter(m => m !== root).sort(order)) {
       if (!apply(g, m, this.seenAt.get(m.id))) g.ignored++;
     }
@@ -268,7 +270,8 @@ export class Board {
     const out = [];
     for (const g of this.gigs.values()) {
       if (!g.award) continue;
-      const base = { gig: g.id, client: g.client, worker: g.award.worker, amount: g.award.amount, lockId: g.award.lockId };
+      const base = { gig: g.id, client: g.client, worker: g.award.worker, amount: g.award.amount, lockId: g.award.lockId,
+        ...(g.free && { free: true }) };
       if (g.conflictingAwards) out.push({ ...base, kind: 'conflicting', at: g.award.at });
       if (g.ruling) out.push({ ...base, kind: 'dispute', against: g.ruling.decision === 'worker' ? 'client' : 'worker', arbiter: g.award.arbiter, at: g.ruling.at });
       if (g.state === 'completed') {
@@ -406,6 +409,7 @@ function apply(g, m, seenAt) {
     }
     case 'bid': {
       if (isClient || g.state !== 'open' || m.at > g.expiresAt) return false;
+      if (isFree(b.price) !== g.free) return false; // a free gig takes only "0" bids, a paid gig only priced ones
       // A worker's newer bid replaces their older one.
       const entry = { id: m.id, worker: m.author, price: b.price, etaHours: b.etaHours, note: b.note, actor: b.actor, at: m.at };
       g.bids = g.bids.filter(x => x.worker !== m.author);
@@ -421,8 +425,14 @@ function apply(g, m, seenAt) {
       if (!isClient || g.state !== 'open') return false;
       // Any bid the worker made counts: they may have re-bid while the client was locking funds.
       const bid = g.bidHistory.get(b.bid);
-      if (!bid || bid.worker !== b.worker || units(b.amount) < units(bid.price)) return false;
-      g.award = { ...b, at: m.at, etaHours: bid.etaHours };
+      if (!bid || bid.worker !== b.worker) return false;
+      if (g.free) {
+        if (b.rail !== FREE_RAIL) return false;
+        g.award = { ...b, amount: '0', free: true, at: m.at, etaHours: bid.etaHours }; // amount "0": nothing is locked
+      } else {
+        if (b.rail === FREE_RAIL || units(b.amount) < units(bid.price)) return false;
+        g.award = { ...b, at: m.at, etaHours: bid.etaHours };
+      }
       // The deadline the client agreed to when hiring: the gig's own, or later if the hired bid needed longer.
       g.dueBy = Math.max(g.deliverBy, m.at + bid.etaHours * HOUR);
       g.state = 'awarded';
@@ -468,7 +478,7 @@ function apply(g, m, seenAt) {
       return true;
     case 'accept':
       if (!isClient || !OPEN_WORK.includes(g.state)) return false;
-      if (hashOf(b.preimage) !== g.award.hashLock) return false;
+      if (g.award.free ? b.preimage !== undefined : (b.preimage === undefined || hashOf(b.preimage) !== g.award.hashLock)) return false;
       g.accept = { preimage: b.preimage, claimTx: b.claimTx, at: m.at, ...(Number.isFinite(seenAt) && { seenAt }) };
       g.state = 'completed';
       return true;

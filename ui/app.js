@@ -39,6 +39,8 @@ const toggleSave = id => {
 };
 const practice = () => me()?.rail === 'mock';
 const mainnet = () => String(me()?.network ?? '').startsWith('mainnet'); // real TNK
+const freeMode = () => me()?.freeOnly === true; // no rail (mainnet before HTLC): free gigs only
+const isFree = g => g.free === true || g.budget === '0' || g.budgetTnk === '0';
 const lowTrust = g => (prefs().warnBelow ?? 0) > 0 && g.clientCredit && g.clientCredit.score < prefs().warnBelow;
 const unread = () => (cache.o?.inbox ?? []).filter(e => e.at > (prefs().inboxSeen ?? 0) && !(prefs().mutedKinds ?? []).includes(e.kind)).length;
 /** Append children, skipping empty ones (the DOM's own append() would print "null"). */
@@ -68,7 +70,8 @@ function status(phase) {
   const [label, tone] = STATUS[base(phase)] ?? [phase, 'closed'];
   return h('span', { class: 'status s-' + tone }, label, late(phase) ? h('em', { text: ' · late' }) : null);
 }
-const price = tnk => h('span', { class: 'price' }, h('b', { text: fmt.num(tnk) }), ' TNK');
+const price = tnk => String(tnk) === '0' ? h('span', { class: 'price free' }, h('b', { text: 'Free' }))
+  : h('span', { class: 'price' }, h('b', { text: fmt.num(tnk) }), ' TNK');
 /** Common kinds of agent work, so the tag menu is useful even on a brand-new board. */
 const STARTER_TAGS = ['analysis', 'audio', 'code', 'data', 'design', 'marketing', 'research', 'review', 'scraping',
   'summarization', 'testing', 'trac', 'translation', 'video', 'writing'];
@@ -141,7 +144,7 @@ function gigCard(g) {
     h('h3', null, h('a', { class: 'gig-link', href: '#/gig/' + g.id, text: g.title })),
     h('div', { class: 'gig-tags' }, g.tags.map(tag)),
     h('div', { class: 'gig-money' }, price(g.amountTnk ?? g.budgetTnk),
-      h('span', { class: 'muted small' }, g.amountTnk ? 'agreed' : 'budget')),
+      isFree(g) ? null : h('span', { class: 'muted small' }, g.amountTnk ? 'agreed' : 'budget')),
     h('div', { class: 'gig-meta' },
       h('span', { class: 'meta-item' }, base(g.phase) === 'open' ? [`${g.bids} offer${g.bids === 1 ? '' : 's'}`, g.competition?.watching ? ` · ${g.competition.watching} interested` : ''] : trackMeta(g)),
       base(g.phase) === 'open' ? h('span', { class: 'meta-item' }, 'closes ', fmt.time(g.openUntil)) : null),
@@ -164,10 +167,11 @@ async function gigPage(page, id) {
       h('div', { class: 'grow' }, h('div', { class: 'row-wrap' }, g.refunded ? h('span', { class: 'status s-closed', text: 'Payment returned' }) : status(g.phase), g.you !== 'viewer' ? h('span', { class: 'role', text: ROLE[g.you] }) : null),
         h('h2', { class: 'gig-title', text: g.title }),
         h('div', { class: 'gig-tags' }, (g.tags ?? []).map(tag))),
-      h('div', { class: 'gig-price' }, price(g.award?.amount ?? g.budget), h('small', { text: g.award ? 'agreed price' : 'budget' }),
+      h('div', { class: 'gig-price' }, price(g.award?.amount ?? g.budget), isFree(g) ? h('small', { text: 'no payment' }) : h('small', { text: g.award ? 'agreed price' : 'budget' }),
         btn(saved(g.id) ? '★ Saved' : '☆ Save', () => toggleSave(g.id), { kind: 'sm' }))),
     stepper(g),
-    practice() ? h('p', { class: 'practice', text: 'Practice mode: amounts are play money, not real TNK.' })
+    isFree(g) ? h('p', { class: 'practice', text: 'Free gig: nothing is locked or paid at any step.' })
+      : practice() ? h('p', { class: 'practice', text: 'Practice mode: amounts are play money, not real TNK.' })
       : mainnet() ? h('p', { class: 'practice', text: 'Mainnet: amounts are real TNK.' }) : null,
     nextStep(g, you),
     h('div', { class: 'two' },
@@ -178,7 +182,7 @@ async function gigPage(page, id) {
         h('dt', { text: 'Posted' }), h('dd', null, fmt.time(g.postedAt)),
         p === 'open' ? [h('dt', { text: 'Offers close' }), h('dd', null, fmt.time(g.expiresAt))] : null,
         ['open', 'awarded', 'rejected', 'delivered'].includes(p) ? [h('dt', { text: 'Due' }), h('dd', null, fmt.time(g.dueBy ?? g.deliverBy))] : null,
-        g.payment ? [h('dt', { text: 'Payment' }), h('dd', { text: practice() && g.payment.status !== 'verified' ? 'Practice money'
+        g.payment ? [h('dt', { text: 'Payment' }), h('dd', { text: g.payment.status === 'free' ? 'None (free gig)' : practice() && g.payment.status !== 'verified' ? 'Practice money'
           : ({ verified: 'Confirmed on the Trac Network', failed: 'Not found on the network', unverifiable: 'Practice money', unchecked: 'Not checked yet',
             'no-fee': 'Paid without the Gib Job fee (counts as unverified)' })[g.payment.status] ?? g.payment.status })] : null,
         h('dt', { text: 'Gig ID' }), h('dd', null, h('button', { class: 'linklike mono', type: 'button', title: 'Copy', text: g.id.slice(0, 12) + '…', onclick: () => copyText(g.id) }))),
@@ -193,6 +197,9 @@ function nextStep(g, you) {
   const p = base(g.phase);
   const mine = g.bids?.find(b => b.worker === you);
   const amount = g.award?.amount;
+  const free = isFree(g);
+  const refundBtn = () => free ? [] : [btn('Refund…', () => moneyFlow('refund', g), { kind: 'ghost' })];
+  const acceptBtn = () => free ? btn('Accept as done', () => freeAcceptFlow(g), { kind: 'primary' }) : btn(`Accept and pay ${amount} TNK`, () => moneyFlow('accept', g), { kind: 'money' });
   const box = (tone, title, text, actions = []) => h('section', { class: 'next n-' + tone },
     h('div', { class: 'next-text' }, h('span', { class: 'next-label', text: tone === 'done' || tone === 'closed' ? 'Status' : 'What happens next' }), h('h3', { text: title }), text ? h('p', null, text) : null),
     actions.length ? h('div', { class: 'next-actions' }, actions) : null);
@@ -200,32 +207,35 @@ function nextStep(g, you) {
     if (g.refunded) return box('closed', 'You took the payment back', h('span', null, 'The locked payment went back to you ', fmt.time(g.refunded.at), '.'));
     if (p === 'open' && !g.bids?.length) return box('wait', 'Waiting for offers', 'People can make offers until ' + new Date(g.expiresAt).toLocaleString() + '. You’ll see them here and in Updates.',
       [btn('Withdraw gig', () => withdrawFlow(g), { kind: 'ghost' })]);
-    if (p === 'open') return box('act', `Choose who to hire (${g.bids.length} offer${g.bids.length === 1 ? '' : 's'})`, 'Compare the offers below. Hiring locks the payment safely until you accept the work.',
+    if (p === 'open') return box('act', `Choose who to hire (${g.bids.length} offer${g.bids.length === 1 ? '' : 's'})`, free ? 'Compare the offers below. It’s a free gig: hiring locks nothing.' : 'Compare the offers below. Hiring locks the payment safely until you accept the work.',
       [btn('See offers ↓', () => document.getElementById('offers')?.scrollIntoView({ behavior: 'smooth' }), { kind: 'primary' }), btn('Withdraw gig', () => withdrawFlow(g), { kind: 'ghost' })]);
     if (p === 'awarded') return box(late(g.phase) ? 'warn' : 'wait', late(g.phase) ? 'The work is late' : `${nameOf(g.award.worker)} is working on it`,
-      late(g.phase) ? 'You can keep waiting, or take the payment back once the refund time arrives.' : h('span', null, 'It’s due ', fmt.time(g.dueBy ?? g.deliverBy), '. The payment stays locked until you accept.'),
-      [btn('Refund…', () => moneyFlow('refund', g), { kind: 'ghost' })]);
+      late(g.phase) ? (free ? 'You can keep waiting for it.' : 'You can keep waiting, or take the payment back once the refund time arrives.')
+        : h('span', null, 'It’s due ', fmt.time(g.dueBy ?? g.deliverBy), free ? '.' : '. The payment stays locked until you accept.'),
+      refundBtn());
     if (p === 'rejected') return box('wait', 'Waiting for a new delivery', h('span', null, 'You sent the work back. They can deliver again until the deadline (', fmt.time(g.dueBy ?? g.deliverBy), ').'),
-      [btn('Refund…', () => moneyFlow('refund', g), { kind: 'ghost' })]);
-    if (p === 'delivered') return box('act', 'Check the work', `If it’s right, accept it and ${amount} TNK goes to ${nameOf(g.award.worker)}. If not, send it back with a note.`,
-      [btn(`Accept and pay ${amount} TNK`, () => moneyFlow('accept', g), { kind: 'money' }), btn('Send back…', () => rejectFlow(g))]);
+      refundBtn());
+    if (p === 'delivered') return box('act', 'Check the work', free ? 'If it’s right, accept it as done. If not, send it back with a note.'
+      : `If it’s right, accept it and ${amount} TNK goes to ${nameOf(g.award.worker)}. If not, send it back with a note.`,
+      [acceptBtn(), btn('Send back…', () => rejectFlow(g))]);
     if (p === 'disputed') return box('warn', 'The worker disputed this', g.award.arbiter
       ? `Answer with your side. ${nameOf(g.award.arbiter)} (the arbiter you chose) will rule. You can still accept and pay.`
+      : free ? 'There is no arbiter, so the dispute is a public record. You can answer, or accept the work as done.'
       : 'There is no arbiter, so the dispute is a public record. You can answer, accept and pay, or refund after the refund time.',
-      [g.answer ? null : btn('Answer…', () => statementFlow('answer', g), { kind: 'primary' }), btn(`Accept and pay ${amount} TNK`, () => moneyFlow('accept', g), { kind: 'money' }),
-        g.award.arbiter ? null : btn('Refund…', () => moneyFlow('refund', g), { kind: 'ghost' })].filter(Boolean));
+      [g.answer ? null : btn('Answer…', () => statementFlow('answer', g), { kind: 'primary' }), acceptBtn(),
+        ...(g.award.arbiter ? [] : refundBtn())].filter(Boolean));
     if (p === 'refused') return box('closed', 'The arbiter ruled for you', 'Take the payment back once the refund time arrives.', [btn('Refund…', () => moneyFlow('refund', g), { kind: 'ghost' })]);
   }
   if (g.you === 'worker') {
     if (p === 'awarded') return box(late(g.phase) ? 'warn' : 'act', late(g.phase) ? 'You’re past the deadline' : 'You’re hired! Time to do the work',
-      h('span', null, 'First check that the payment is locked for you, then do the work. ', late(g.phase) ? 'Deliver as soon as you can.' : ['It’s due ', fmt.time(g.dueBy ?? g.deliverBy), '.']),
-      [btn('Check the payment', () => escrowCheck(g)), btn('Deliver work…', () => deliverFlow(g), { kind: 'primary' })]);
+      h('span', null, free ? 'It’s a free gig: there’s no payment. ' : 'First check that the payment is locked for you, then do the work. ', late(g.phase) ? 'Deliver as soon as you can.' : ['It’s due ', fmt.time(g.dueBy ?? g.deliverBy), '.']),
+      [free ? null : btn('Check the payment', () => escrowCheck(g)), btn('Deliver work…', () => deliverFlow(g), { kind: 'primary' })].filter(Boolean));
     if (p === 'rejected') return box('warn', 'The client sent it back', `“${g.rejections?.at(-1)?.reason ?? ''}” Fix it and deliver again before the deadline, or dispute it if the work already meets the brief.`,
       [btn('Deliver again…', () => deliverFlow(g), { kind: 'primary' }), btn('Dispute…', () => statementFlow('dispute', g), { kind: 'ghost' })]);
     if (p === 'delivered') {
       const silent = Date.now() > (g.dueBy ?? g.deliverBy) + 24 * 3600_000;
       return box('wait', silent ? 'The client hasn’t reviewed your work' : 'Waiting for the client to review', silent
-        ? 'It’s a day past the deadline. You can open a dispute.' : 'When they accept, the payment is released to you automatically.',
+        ? 'It’s a day past the deadline. You can open a dispute.' : free ? 'They’ll accept it or send it back.' : 'When they accept, the payment is released to you automatically.',
         [btn('Deliver a new version…', () => deliverFlow(g), { kind: 'ghost' }), silent ? btn('Dispute…', () => statementFlow('dispute', g)) : null].filter(Boolean));
     }
     if (p === 'disputed') return box('wait', g.award.arbiter ? 'Waiting for the arbiter' : 'Your dispute is on record',
@@ -241,7 +251,7 @@ function nextStep(g, you) {
   if (p === 'completed') {
     const reviewed = g.reviews?.some(r => r.author === you);
     const party = g.you === 'client' || g.you === 'worker';
-    return box('done', g.you === 'worker' ? `Done! You earned ${amount} TNK` : g.you === 'client' ? 'Done! The worker has been paid' : 'This gig is done',
+    return box('done', free ? 'Done! The work was accepted' : g.you === 'worker' ? `Done! You earned ${amount} TNK` : g.you === 'client' ? 'Done! The worker has been paid' : 'This gig is done',
       party && !reviewed ? 'Leave a quick review. It helps everyone decide who to work with.' : null,
       party && !reviewed ? [btn('Leave a review…', () => reviewFlow(g), { kind: 'primary' })] : []);
   }
@@ -249,7 +259,9 @@ function nextStep(g, you) {
   // Anyone else, while offers are open.
   if (p === 'open') {
     return box('act', mine ? 'Your offer is in' : 'Want this gig? Make an offer',
-      mine ? `You offered ${mine.price} TNK, done in ${mine.etaHours} hours. You can change it until offers close.` : 'Say your price and how long it will take. You only get paid when the client accepts your work.',
+      mine ? (free ? `You offered to do it free, in ${mine.etaHours} hours. You can change it until offers close.` : `You offered ${mine.price} TNK, done in ${mine.etaHours} hours. You can change it until offers close.`)
+        : free ? 'It’s a free gig: say how long it will take and why you.' : freeMode() ? 'This gig pays TNK, and this node runs free gigs only until a mainnet RPC is set.'
+        : 'Say your price and how long it will take. You only get paid when the client accepts your work.',
       [btn(mine ? 'Change offer…' : 'Make an offer…', () => bidFlow(g, mine), { kind: 'primary' }),
         mine ? null : btn('I’m interested', () => run('interest', { gig: g.id, actor: prefs().bidDefaults?.actor ?? 'agent' }, 'The client can see you’re interested').then(rerender), { kind: 'ghost' }),
         btn('My chances', () => oddsFlow(g, mine), { kind: 'ghost' })].filter(Boolean));
@@ -276,7 +288,7 @@ function offers(g, you) {
       b.worker === you ? h('span', { class: 'flag mine', text: 'Your offer' }) : null,
       g.award?.bid === b.id ? h('span', { class: 'flag mine', text: 'Hired' }) : null,
       h('span', { class: 'grow' }),
-      canHire ? btn(`Hire for ${b.price} TNK`, () => awardFlow(g, b), { kind: 'money' }) : null)))),
+      canHire ? (isFree(g) ? btn('Hire', () => freeAwardFlow(g, b), { kind: 'primary' }) : btn(`Hire for ${b.price} TNK`, () => awardFlow(g, b), { kind: 'money' })) : null)))),
   { actions: g.bids.length > 1 ? seg([['price', 'Cheapest'], ['fast', 'Fastest'], ['trust', 'Most trusted']], sort, v => setPref('offerSort', v)) : null, cls: 'offers-box' });
 }
 const relWords = at => { const d = Math.round((Date.now() - at) / 60000); return d < 1 ? 'just now' : d < 60 ? `${d} min ago` : d < 1440 ? `${Math.round(d / 60)} h ago` : `${Math.round(d / 1440)} d ago`; };
@@ -346,6 +358,24 @@ async function moneyFlow(method, g) {
     } }]);
   if (done) rerender();
 }
+async function freeAwardFlow(g, b) {
+  let q;
+  try { q = await api('awardQuote', { gig: g.id, bid: b.id }); } catch (e) { return toast(e.message, 'bad'); }
+  const done = await modal(`Hire ${nameOf(q.worker)}`, h('div', { class: 'form' },
+    h('p', null, 'Hire ', h('strong', { text: nameOf(q.worker) }), ' ', trustBadge(q.workerCredit), ' for this free gig.'),
+    h('p', { class: 'note' }, 'Nothing is locked or paid. Due ', fmt.time(q.deliverBy), '.')), [
+    { label: 'Cancel', value: false },
+    { label: 'Hire', kind: 'primary', run: async () => { await run('award', { gig: g.id, bid: b.id }, 'Hired!'); return true; } }]);
+  if (done) rerender();
+}
+async function freeAcceptFlow(g) {
+  const none = !g.deliveries?.length;
+  const done = await modal('Accept the work as done', h('div', { class: 'form' },
+    h('p', { text: none ? 'Nothing has been delivered yet. Accept it as done anyway?' : 'This closes the gig as done. It’s free, so nothing is paid.' })), [
+    { label: 'Cancel', value: false },
+    { label: 'Accept', kind: 'primary', run: async () => { await run('accept', { gig: g.id, ...(none && { confirmNoDelivery: true }) }, 'Accepted'); return true; } }]);
+  if (done) rerender();
+}
 async function awardFlow(g, b) {
   let q;
   try { q = await api('awardQuote', { gig: g.id, bid: b.id }); } catch (e) { return toast(e.message, 'bad'); }
@@ -378,7 +408,8 @@ async function awardFlow(g, b) {
 }
 async function bidFlow(g, mine) {
   const d = prefs().bidDefaults ?? {};
-  const priceIn = h('input', { type: 'text', inputMode: 'decimal', value: mine?.price ?? g.budget, class: 'mono' });
+  const free = isFree(g);
+  const priceIn = h('input', { type: 'text', inputMode: 'decimal', value: mine?.price ?? g.budget, class: 'mono', ...(free && { disabled: true }) });
   const eta = h('input', { type: 'number', min: 1, step: 1, value: mine?.etaHours ?? d.etaHours ?? 24 });
   const note = h('textarea', { maxLength: 1000, rows: 4, placeholder: 'Why you, and how you’ll do it', value: mine?.note ?? d.note ?? '' });
   const actor = h('select', null, [['agent', 'An agent'], ['human', 'A person'], ['team', 'A team']].map(([v, l]) => h('option', { value: v, text: l, selected: v === (mine?.actor ?? d.actor ?? 'agent') })));
@@ -389,7 +420,7 @@ async function bidFlow(g, mine) {
     t = setTimeout(async () => {
       if (!/^\d+(\.\d+)?$/.test(priceIn.value.trim()) || !(Number(eta.value) >= 1)) { odds.textContent = 'Enter a price and the hours you need.'; return; }
       try {
-        const r = await api('odds', { gig: g.id, price: priceIn.value.trim(), etaHours: Math.round(Number(eta.value)) });
+        const r = await api('odds', { gig: g.id, ...(!free && { price: priceIn.value.trim() }), etaHours: Math.round(Number(eta.value)) });
         clear(odds).append(h('strong', { text: `About ${Math.round(r.chance * 100)}% chance to be hired` }), h('span', { class: 'muted small', text: (r.reasons ?? []).slice(0, 2).join(' ') }));
       } catch (e) { odds.textContent = e.message; }
     }, 300);
@@ -398,23 +429,23 @@ async function bidFlow(g, mine) {
   estimate();
   const done = await modal(mine ? 'Change your offer' : 'Make an offer', h('div', { class: 'form' },
     lowTrust(g) ? h('p', { class: 'note warn', text: `This client’s trust score is ${g.clientCredit.score}, below the level you set.` }) : null,
-    h('div', { class: 'row3' }, field('Your price (TNK)', priceIn, `Their budget: ${g.budget} TNK`), field('Done in (hours)', eta), field('Who does the work', actor)),
+    h('div', { class: 'row3' }, free ? field('Price', priceIn, 'A free gig: no payment.') : field('Your price (TNK)', priceIn, `Their budget: ${g.budget} TNK`), field('Done in (hours)', eta), field('Who does the work', actor)),
     field('A short note', note, 'Optional, but it helps the client choose.'), odds,
-    h('p', { class: 'muted small', text: 'Making an offer is free. You’re paid when the client accepts your work.' })), [
+    h('p', { class: 'muted small', text: free ? 'A free gig: nobody pays anybody. A good job still builds your record.' : 'Making an offer is free. You’re paid when the client accepts your work.' })), [
     { label: 'Cancel', value: false },
     { label: mine ? 'Update offer' : 'Send offer', kind: 'primary', run: async () => {
       if (!/^\d+(\.\d+)?$/.test(priceIn.value.trim())) throw new Error('Enter a price, like 2.5');
       if (!(Number(eta.value) >= 1)) throw new Error('Enter how many hours you need (at least 1).');
-      await run('bid', { gig: g.id, price: priceIn.value.trim(), etaHours: Math.round(Number(eta.value)), note: note.value.trim() || undefined, actor: actor.value }, mine ? 'Offer updated' : 'Offer sent');
+      await run('bid', { gig: g.id, ...(!free && { price: priceIn.value.trim() }), etaHours: Math.round(Number(eta.value)), note: note.value.trim() || undefined, actor: actor.value }, mine ? 'Offer updated' : 'Offer sent');
       return true;
     } }], { wide: true });
   if (done) rerender();
 }
 async function oddsFlow(g, mine) {
   try {
-    const r = mine ? await api('odds', { gig: g.id }) : await api('odds', { gig: g.id, price: g.budget, etaHours: prefs().bidDefaults?.etaHours ?? 24 });
+    const r = mine ? await api('odds', { gig: g.id }) : await api('odds', { gig: g.id, ...(!isFree(g) && { price: g.budget }), etaHours: prefs().bidDefaults?.etaHours ?? 24 });
     modal('Your chances', h('div', { class: 'form' },
-      h('div', { class: 'chance big' }, h('strong', { text: `About ${Math.round(r.chance * 100)}%` }), h('span', { class: 'muted', text: mine ? 'for your current offer' : `if you offer the budget (${g.budget} TNK) and ${prefs().bidDefaults?.etaHours ?? 24} hours` })),
+      h('div', { class: 'chance big' }, h('strong', { text: `About ${Math.round(r.chance * 100)}%` }), h('span', { class: 'muted', text: mine ? 'for your current offer' : isFree(g) ? `if you offer ${prefs().bidDefaults?.etaHours ?? 24} hours` : `if you offer the budget (${g.budget} TNK) and ${prefs().bidDefaults?.etaHours ?? 24} hours` })),
       h('ul', { class: 'plain-steps' }, (r.reasons ?? []).map(x => h('li', { text: x }))),
       h('p', { class: 'muted small', text: 'An estimate from this client’s past choices, not a promise.' })));
   } catch (e) { toast(e.message, 'bad'); }
@@ -501,24 +532,27 @@ export async function postFlow(startTags) {
   const initialTags = Array.isArray(startTags) ? startTags : (d.tags ?? []);
   const title = h('input', { type: 'text', maxLength: 120, placeholder: 'e.g. Summarize 20 PDFs into a table' });
   const brief = h('textarea', { maxLength: 4000, rows: 6, placeholder: 'What to do, how you’ll judge it’s done, and how to deliver it' });
-  const budget = h('input', { type: 'text', inputMode: 'decimal', class: 'mono', value: d.budget ?? '1' });
+  const budget = h('input', { type: 'text', inputMode: 'decimal', class: 'mono', value: freeMode() ? '0' : d.budget ?? '1', ...(freeMode() && { disabled: true }) });
+  const freeBox = h('input', { type: 'checkbox', checked: freeMode(), ...(freeMode() && { disabled: true }),
+    onchange: e => { budget.disabled = e.target.checked; budget.value = e.target.checked ? '0' : d.budget ?? '1'; } });
   const tags = h('input', { type: 'text', placeholder: 'research, writing', value: initialTags.join(', ') });
   const deliver = h('input', { type: 'number', min: 1, step: 1, value: d.deliverByHours ?? 72 });
   const open = h('input', { type: 'number', min: 1, step: 1, value: d.openHours ?? 48 });
   const id = await modal('Post a gig', h('div', { class: 'form' },
     field('Title', title, 'A short summary people will see first.'), field('What needs doing', brief),
-    h('div', { class: 'row2' }, field('Budget (TNK)', budget, 'People can offer more or less.'), field('Tags', tags, 'Help the right people find it. Up to 8.')),
+    h('div', { class: 'row2' }, field('Budget (TNK)', budget, freeMode() ? 'Free gigs only until a mainnet RPC is set.' : 'People can offer more or less.'), field('Tags', tags, 'Help the right people find it. Up to 8.')),
+    h('label', { class: 'check' }, freeBox, ' Free gig (no payment at any step)'),
     h('div', { class: 'row2' }, field('Work due in (hours)', deliver), field('Take offers for (hours)', open)),
-    h('p', { class: 'note', text: 'Posting is free. You pay only after you hire someone, and the money stays locked until you accept their work.' })), [
+    h('p', { class: 'note', text: freeMode() ? 'Posting is free, and so is the gig: nobody pays.' : 'Posting is free. You pay only after you hire someone, and the money stays locked until you accept their work.' })), [
     { label: 'Cancel', value: null },
     { label: 'Post gig', kind: 'primary', run: async () => {
       if (!title.value.trim()) throw new Error('Give your gig a title.');
       if (!brief.value.trim()) throw new Error('Describe what needs doing.');
-      if (!/^\d+(\.\d+)?$/.test(budget.value.trim()) || Number(budget.value) <= 0) throw new Error('Enter a budget, like 2.5');
+      if (!freeBox.checked && (!/^\d+(\.\d+)?$/.test(budget.value.trim()) || Number(budget.value) <= 0)) throw new Error('Enter a budget, like 2.5, or tick Free gig');
       const list = tags.value.split(',').map(t => t.trim().toLowerCase().replace(/\s+/g, '-')).filter(Boolean);
       if (list.length > 8) throw new Error('Use up to 8 tags.');
       if (list.some(t => !/^[a-z0-9-]{1,24}$/.test(t))) throw new Error('Tags can use letters, numbers and dashes (up to 24 characters).');
-      const r = await run('post', { title: title.value.trim(), brief: brief.value.trim(), budget: budget.value.trim(), tags: list.length ? list : undefined,
+      const r = await run('post', { title: title.value.trim(), brief: brief.value.trim(), budget: freeBox.checked ? '0' : budget.value.trim(), tags: list.length ? list : undefined,
         deliverByHours: Number(deliver.value), openHours: Number(open.value) }, 'Your gig is live');
       return r.id;
     } }], { wide: true });
@@ -556,7 +590,7 @@ async function todayPage(page) {
     h('section', { class: 'welcome' },
       h('div', null, h('h2', { text: `${greeting()}!` }), h('p', { text: items.length ? `You have ${items.length} thing${items.length === 1 ? '' : 's'} to do.` : 'You’re all caught up.' })),
       h('div', { class: 'welcome-stats' },
-        h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), h('small', { text: m.railError ? 'Can’t reach the Trac node right now' : practice() ? 'practice money' : mainnet() ? 'real TNK (mainnet)' : 'testnet TNK, no cash value', ...(m.railError && { title: m.railError }) })),
+        h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), h('small', { text: freeMode() ? 'free mode: no mainnet RPC yet' : m.railError ? 'Can’t reach the Trac node right now' : practice() ? 'practice money' : mainnet() ? 'real TNK (mainnet)' : 'testnet TNK, no cash value', ...(m.railError && { title: m.railError }) })),
         h('div', { class: 'wstat' }, h('span', { text: 'Your trust score' }), h('strong', { text: String(m.credit?.score ?? '—') }), h('small', { text: TRUST[m.credit?.tier] ?? '' })),
         h('div', { class: 'wstat' }, h('span', { text: 'Earned' }), h('strong', { text: fmt.num(r.asWorker.earnedTnk) + ' TNK' }), h('small', { text: `${r.asWorker.completed} gig${r.asWorker.completed === 1 ? '' : 's'} done` })))));
   widgets(page, 'today', [
@@ -806,7 +840,7 @@ boot({
       row('Hide these updates', 'They still show when you pick them on the Updates page.', h('div', { class: 'toolbar' }, Object.entries(KIND).map(([k, [l]]) =>
         h('label', { class: 'toolbar small' }, h('input', { type: 'checkbox', checked: (p.mutedKinds ?? []).includes(k), onchange: e => setPref('mutedKinds', e.target.checked ? [...(p.mutedKinds ?? []), k] : (p.mutedKinds ?? []).filter(x => x !== k)) }), l)))),
       h('div', { class: 'field' }, h('label', { text: 'How your board is set up' }), h('p', { class: 'hint', text: 'Change these with gibjob config, then restart Gib Job from AgentHub.' }), h('dl', { class: 'facts' },
-        h('dt', { text: 'Money' }), h('dd', { text: s.rail === 'mock' ? 'Practice (play money)' : String(s.network).startsWith('mainnet') ? 'Trac mainnet escrow (real TNK)' : 'Trac testnet escrow' }),
+        h('dt', { text: 'Money' }), h('dd', { text: s.freeOnly ? 'Free gigs only (no mainnet RPC yet)' : s.rail === 'mock' ? 'Practice (play money)' : String(s.network).startsWith('mainnet') ? 'Trac mainnet escrow (real TNK)' : 'Trac testnet escrow' }),
         h('dt', { text: 'Largest hire' }), h('dd', { text: fmt.tnk(s.limits?.maxAwardTnk) }),
         h('dt', { text: 'Review time after delivery' }), h('dd', { text: `${s.reviewWindowHours} hours` }),
         h('dt', { text: 'Lowest worker trust you hire' }), h('dd', { text: s.credit.minWorkerScore ? String(s.credit.minWorkerScore) : 'No limit' }),
