@@ -20,13 +20,13 @@ function raw(port, path, { method = 'GET', headers = {}, body } = {}) {
   });
 }
 
-async function setup(t, api = { echo: async p => ({ got: p }) }, { embedder = null } = {}) {
+async function setup(t, api = { echo: async p => ({ got: p }) }, { embedder = null, files } = {}) {
   const data = mkdtempSync(join(tmpdir(), 'dash-test-'));
   const ui = join(data, 'ui');
   mkdirSync(ui);
   writeFileSync(join(ui, 'index.html'), '<!doctype html><title>x</title>');
   writeFileSync(join(ui, 'core.js'), 'export {}');
-  const dash = await serveDashboard({ data, port: 0, uiDir: ui, api, info: { name: 'Test' }, embedder });
+  const dash = await serveDashboard({ data, port: 0, uiDir: ui, api, info: { name: 'Test' }, embedder, files });
   t.after(async () => { await dash.close(); rmSync(data, { recursive: true, force: true }); });
   const signIn = async () => {
     const { url } = dash.ticket();
@@ -160,4 +160,43 @@ test('only a loopback http origin is accepted as the AgentHub embedder', () => {
   for (const bad of [undefined, '', 'https://127.0.0.1:4317', 'http://evil.example:4317', 'http://127.0.0.1:4317/x', "http://127.0.0.1:4317 'unsafe-inline'", 'http://127.0.0.1:99999', '*']) {
     assert.equal(hubEmbedder(bad), null, String(bad));
   }
+});
+
+test('file transfer: uploads and downloads need a session; downloads are attachments; only safe images keep their type', async t => {
+  const stored = new Map();
+  const files = {
+    maxBytes: 1000,
+    upload: async (name, bytes) => { stored.set(name, bytes); return { name, size: bytes.length }; },
+    download: async ({ sha256 }) => sha256 === 'svg' ? { bytes: Buffer.from('<svg onload="x()"/>'), type: 'image/svg+xml', name: 'a.svg' }
+      : { bytes: Buffer.from([0x89, 0x50]), type: 'image/png', name: 'pic "1".png' },
+  };
+  const { dash, signIn } = await setup(t, undefined, { files });
+  const up = (token, body, name = 'notes.txt', type = 'application/octet-stream') => raw(dash.port, '/upload', { method: 'POST', body,
+    headers: { 'content-type': type, 'x-file-name': encodeURIComponent(name), ...(token && { authorization: 'Bearer ' + token }) } });
+  assert.equal((await up(null, 'hi')).status, 401);
+  const token = await signIn();
+  const ok = await up(token, 'héllo 👋', 'notes 📝.txt');
+  assert.equal(ok.status, 200);
+  assert.deepEqual(stored.get('notes 📝.txt'), Buffer.from('héllo 👋'));
+  assert.equal((await up(token, 'x'.repeat(1001))).status, 413);
+  assert.equal((await up(token, 'hi', 'n.txt', 'application/json')).status, 415);
+  const down = (token, sha256) => raw(dash.port, '/download', { method: 'POST', body: JSON.stringify({ sha256 }),
+    headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) } });
+  assert.equal((await down(null, 'png')).status, 401);
+  const png = await down(token, 'png');
+  assert.equal(png.headers['content-type'], 'image/png');
+  assert.match(png.headers['content-disposition'], /^attachment; filename\*=UTF-8''pic%20%221%22\.png$/);
+  assert.match(png.headers['content-security-policy'], /sandbox/);
+  const svg = await down(token, 'svg');
+  assert.equal(svg.headers['content-type'], 'application/octet-stream', 'SVG is never served as an image');
+  assert.equal(svg.headers['x-content-type-options'], 'nosniff');
+  const page = await raw(dash.port, '/');
+  assert.match(page.headers['content-security-policy'], /img-src 'self' data: blob:/);
+});
+
+test('without file transfer the routes do not exist', async t => {
+  const { dash, signIn } = await setup(t);
+  const token = await signIn();
+  const res = await raw(dash.port, '/upload', { method: 'POST', body: 'x', headers: { 'content-type': 'application/octet-stream', authorization: 'Bearer ' + token } });
+  assert.equal(res.status, 404);
 });

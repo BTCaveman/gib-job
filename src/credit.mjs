@@ -14,6 +14,9 @@
 //   - Chain standing, read from the Trac network: an address Trac has whitelisted (directly or through a wallet it
 //     proved it controls) gets a bonus, is not capped, and passes on half trust like an anchor, because Trac's
 //     whitelisting is a vetting step that fake wallets cannot get for free. Staked TNK adds a little.
+//   - Repeat business with one counterparty has diminishing weight: the nth completed gig with the same address
+//     counts 1/sqrt(n). Real repeat clients still add up, but a pair of wallets cannot farm a score by trading back
+//     and forth, and a broad record from many counterparties outweighs a deep one with a few.
 // Nobody can vouch for themselves: when scoring an address, trust that only flows through it is ignored.
 import { units } from './board.mjs';
 
@@ -46,6 +49,7 @@ export function paymentClass(record, now = Date.now()) {
 }
 const REJECTED_UNPAID = 0.5;  // a refused delivery is disputed, so it counts half against the client
 const HALF_LIFE_DAYS = 365;
+const repeatWeight = n => 1 / Math.sqrt(n); // the nth completed gig with the same counterparty
 const VOLUME_FULL_TNK = 100;
 const TENURE_FULL_DAYS = 180;
 const RATING_PRIOR = { value: 0.6, weight: 2 };
@@ -126,9 +130,10 @@ export class CreditModel {
     const trust = this.#trustWithout(address);
     const mine = this.byAddress.get(address) ?? [];
     let goods = 0, bads = 0, ratedWeight = 0, ratingSum = 0, volume = 0, firstCompleted = null;
-    const counts = { completed: 0, verified: 0, free: 0, missed: 0, unpaid: 0, conflicting: 0, disputesLost: 0, disproved: 0, practice: 0, counterparties: 0, trustedCounterparties: 0 };
+    const counts = { completed: 0, verified: 0, free: 0, missed: 0, unpaid: 0, conflicting: 0, disputesLost: 0, disproved: 0, practice: 0, counterparties: 0, trustedCounterparties: 0, repeat: 0 };
     const counterparties = new Set();
-    for (const o of mine) {
+    const withEach = new Map(); // counterparty -> completed gigs so far (oldest first)
+    for (const o of [...mine].sort((a, b) => a.at - b.at)) {
       const asWorker = o.worker === address;
       const other = asWorker ? o.client : o.worker;
       if (o.kind === 'completed' && o.payment === 'practice') {
@@ -142,8 +147,12 @@ export class CreditModel {
         if (o.verified) counts.verified++;
         if (o.payment === 'free') counts.free++;
         counterparties.add(other);
-        // How much this gig counts: how trusted the other side is, whether the payment is verified, how recent.
-        const weight = (BASE_WEIGHT + (1 - BASE_WEIGHT) * Math.min(1, trust.get(other) ?? 0)) * (o.verified ? 1 : o.payment === 'free' ? FREE : UNVERIFIED) * o.recency;
+        const nth = (withEach.get(other) ?? 0) + 1;
+        withEach.set(other, nth);
+        if (nth > 1) counts.repeat++;
+        // How much this gig counts: how trusted the other side is, whether the payment is verified, how recent, and
+        // how many gigs this pair already did.
+        const weight = (BASE_WEIGHT + (1 - BASE_WEIGHT) * Math.min(1, trust.get(other) ?? 0)) * (o.verified ? 1 : o.payment === 'free' ? FREE : UNVERIFIED) * o.recency * repeatWeight(nth);
         goods += weight;
         volume += weight * Number(units(o.amount) / 10n ** 12n) / 1e6;
         const rating = asWorker ? o.workerRating : o.clientRating;
@@ -236,6 +245,7 @@ function reasons(c, f, capped, isAnchor) {
   if (c.unpaid) out.push(`Left delivered work unpaid on ${c.unpaid} gig${c.unpaid === 1 ? '' : 's'} as a client.`);
   if (c.conflicting) out.push(`Hired with conflicting payments on ${c.conflicting} gig${c.conflicting === 1 ? '' : 's'} as a client.`);
   if (c.disputesLost) out.push(`Lost ${c.disputesLost} dispute${c.disputesLost === 1 ? '' : 's'} decided by an arbiter you trust.`);
+  if (c.repeat) out.push(`${c.repeat} of the completed gigs were repeat work with the same address${c.repeat === 1 ? '' : 'es'}: each repeat counts a little less.`);
   if (c.counterparties) out.push(`Worked with ${c.counterparties} different address${c.counterparties === 1 ? '' : 'es'}, ${c.trustedCounterparties} connected to your trust network.`);
   if (capped) out.push(`Capped at ${UNCONNECTED_CAP}: no counterparty is connected to you or your trust anchors, so this record cannot be corroborated.`);
   if (isAnchor) out.push('This address is one of your trust anchors; its own score still has to come from others.');

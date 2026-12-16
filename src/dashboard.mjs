@@ -1,4 +1,5 @@
-// Owner dashboard: a local web page served on 127.0.0.1, shared by Gib Job and Agent Credit (keep the copies in sync).
+// trac-kit 1.0.0 src/dashboard.mjs sha256:17d858ad5d94e2b4 (shared code: edit it in trac-kit, then run its sync.mjs)
+// Owner dashboard: a local web page served on 127.0.0.1, shared by Gib Job and Agent Credit.
 //
 // Security model
 // - Binds 127.0.0.1 only. Requests whose Host header is not this loopback address are refused (DNS rebinding).
@@ -19,7 +20,7 @@ const SESSION_MS = 12 * 3600_000;
 const MAX_BODY = 64 * 1024;
 const MAX_PREFS = 128 * 1024;
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
-const CSP_BASE = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
+const CSP_BASE = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; " +
   "font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 /**
@@ -43,8 +44,11 @@ const same = (a, b) => {
  * @param {string} o.uiDir      folder with the page files
  * @param {Record<string, Function>} o.api   name -> async (params) => result
  * @param {object} [o.info]     static facts the page may read (name, version)
+ * @param {object} [o.files]    optional file transfer: { maxBytes, upload(name, bytes), download(params) -> { bytes, type, name } }
+ *                              (POST /upload with raw bytes and an X-File-Name header; POST /download with JSON).
+ *                              Downloads are served as attachments; only png, jpeg, gif and webp keep their image type.
  */
-export async function serveDashboard({ data, port, uiDir, api, info = {}, embedder = hubEmbedder() }) {
+export async function serveDashboard({ data, port, uiDir, api, info = {}, files: transfer = null, embedder = hubEmbedder() }) {
   const CSP = CSP_BASE + (embedder ? ' ' + embedder : '');
   const tickets = new Map();   // ticket -> expiresAt
   const sessions = new Map();  // token -> expiresAt
@@ -109,12 +113,52 @@ export async function serveDashboard({ data, port, uiDir, api, info = {}, embedd
       return send(200, file.body, file.type);
     }
 
-    if (url.pathname.startsWith('/api/')) {
-      if (req.method !== 'POST') return send(405, { error: 'Use POST.' });
+    const signedIn = () => {
       const auth = (req.headers.authorization ?? '').replace(/^Bearer /, '');
       const exp = [...sessions.entries()].find(([k]) => same(k, auth))?.[1];
-      if (!exp || exp < Date.now()) return send(401, { error: 'Session expired. Open the dashboard again from AgentHub.' });
+      if (!exp || exp < Date.now()) return false;
       sessions.set(auth, Date.now() + SESSION_MS); // sliding
+      return true;
+    };
+
+    if (transfer && (url.pathname === '/upload' || url.pathname === '/download')) {
+      if (req.method !== 'POST') return send(405, { error: 'Use POST.' });
+      if (!signedIn()) return send(401, { error: 'Session expired. Open the dashboard again from AgentHub.' });
+      try {
+        if (url.pathname === '/upload') {
+          if (!(req.headers['content-type'] ?? '').startsWith('application/octet-stream')) return send(415, { error: 'Send the file bytes.' });
+          let name;
+          try { name = decodeURIComponent(String(req.headers['x-file-name'] ?? '')); } catch { return send(400, { error: 'Bad file name.' }); }
+          const chunks = [];
+          let size = 0;
+          for await (const chunk of req) {
+            size += chunk.length;
+            if (size > transfer.maxBytes) return send(413, { error: `Files are at most ${Math.round(transfer.maxBytes / 1e5) / 10} MB.` });
+            chunks.push(chunk);
+          }
+          return send(200, { result: await transfer.upload(name, Buffer.concat(chunks)) });
+        }
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > MAX_BODY) return send(413, { error: 'Request too large.' });
+          chunks.push(chunk);
+        }
+        const file = await transfer.download(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+        const type = /^image\/(png|jpeg|gif|webp)$/.test(file.type) ? file.type : 'application/octet-stream';
+        return send(200, file.bytes, type, {
+          'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.name ?? 'file')}`,
+          'content-security-policy': "default-src 'none'; sandbox",
+        });
+      } catch (error) {
+        return send(400, { error: error.message });
+      }
+    }
+
+    if (url.pathname.startsWith('/api/')) {
+      if (req.method !== 'POST') return send(405, { error: 'Use POST.' });
+      if (!signedIn()) return send(401, { error: 'Session expired. Open the dashboard again from AgentHub.' });
       if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(415, { error: 'Send JSON.' });
       // Join raw bytes before decoding, so a multi-byte character split across chunks stays intact.
       const chunks = [];

@@ -1,3 +1,4 @@
+// trac-kit 1.0.0 src/protocol.mjs sha256:4117ca96937e331c (shared code: edit it in trac-kit, then run its sync.mjs)
 // Gib Job wire protocol: signed, content-addressed messages.
 // Every message is signed by the author's Trac wallet (ed25519). The author's Trac
 // address is their identity on the board, so reputation follows the address that gets paid.
@@ -10,7 +11,10 @@ const tracAddress = fromMsb('trac-crypto-api').address;
 export const PROTOCOL = 'gig-board/v1';
 export const MAX_MESSAGE_BYTES = 8 * 1024;
 export const TYPES = ['gig', 'interest', 'bid', 'withdraw', 'award', 'deliver', 'accept', 'reject', 'review', 'link',
-  'seal', 'dispute', 'answer', 'ruling', 'social'];
+  'seal', 'dispute', 'answer', 'ruling', 'social', 'tip'];
+// Tips (v0.12): "I sent body.to a tip of body.amount TNK for this gig, in transaction body.tx". A plain transfer, not
+// escrow: the record only tells the recipient and shows on the gig. Anyone can check the transaction on chain; it
+// never changes a credit score. Between the client and the people on their gig only. Nodes before 0.12 ignore it.
 // Social (v0.9): "my Rocket identity is body.rocket". One side of a two-sided claim: it counts as confirmed only where
 // a node sees that Rocket profile link back to this address (its profile links include the Gib Job page for it).
 // Display only: it never changes a credit score. Nodes before 0.9 ignore it.
@@ -70,7 +74,15 @@ function publicKeyFromAddress(address) {
   return createPublicKey({ key: Buffer.concat([ED25519_SPKI, raw]), format: 'der', type: 'spki' });
 }
 
-const linkProofBytes = (primary, linked) => Buffer.from(`${PROTOCOL}/link\n${primary}\n${linked}`);
+/** True when sigHex is the ed25519 signature of bytes by the key of a Trac address. */
+export function verifySignature(address, bytes, sigHex) {
+  try {
+    if (typeof sigHex !== 'string' || !/^[a-f0-9]{128}$/.test(sigHex)) return false;
+    return edVerify(null, Buffer.from(bytes), publicKeyFromAddress(address), Buffer.from(sigHex, 'hex'));
+  } catch { return false; }
+}
+
+const linkProofBytes =(primary, linked) => Buffer.from(`${PROTOCOL}/link\n${primary}\n${linked}`);
 
 /** Signed by the linked wallet: proves its owner agrees to be linked to `primary` (the Gib Job address). */
 export function signLinkProof(linkedWallet, primary) {
@@ -233,6 +245,10 @@ const BODY = {
       if (b.rocket !== undefined) throw new Error('A revoke names no identity.');
     } else hex64(b.rocket, 'rocket');
   },
+  tip(b) {
+    only(b, ['gig', 'to', 'amount', 'tx']);
+    hex64(b.gig, 'gig'); address(b.to, 'to'); amount(b.amount, 'amount'); hex64(b.tx, 'tx');
+  },
   review(b) {
     only(b, ['gig', 'rating', 'text']);
     hex64(b.gig, 'gig'); int(b.rating, 'rating', 1, 5); str(b.text, 'text', 500, { optional: true });
@@ -248,4 +264,5 @@ export function validateShape(message) {
   BODY[message.type](message.body);
   if (message.type === 'link' && message.body.address === message.author) throw new Error('An address cannot link to itself.');
   if (message.type === 'award' && message.body.arbiter === message.author) throw new Error('The client cannot be the arbiter.');
+  if (message.type === 'tip' && message.body.to === message.author) throw new Error('An address cannot tip itself.');
 }

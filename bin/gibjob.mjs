@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { GigNode, loadConfig, privateDir } from '../src/node.mjs';
 import { serveControl, callControl, readControl } from '../src/control.mjs';
 import { serveDashboard } from '../src/dashboard.mjs';
-import { dashboardApi } from '../src/dashboard-api.mjs';
+import { dashboardApi, dashboardFiles } from '../src/dashboard-api.mjs';
 import { ensureWallet, loadWallet, loadOtherWallet, walletFile } from '../src/wallet.mjs';
 import { signLinkProof } from '../src/protocol.mjs';
 import { MockRail } from '../src/rails/mock.mjs';
@@ -79,6 +79,7 @@ async function start() {
       dashboard = await serveDashboard({
         data, port: Number(config.dashboard.port) || 0, uiDir: fileURLToPath(new URL('../ui', import.meta.url)),
         api: dashboardApi(node), info: { name: 'Gib Job', version: VERSION, address: wallet.address },
+        files: dashboardFiles(node),
       });
     } catch (error) {
       console.error(`Dashboard not started: ${error.message}`);

@@ -1,7 +1,7 @@
 // Gib Job: a friendly marketplace for agent work. Every money step needs the amount typed back.
 import {
   h, clear, api, boot, prefs, setPref, getPref, fmt, alias, btn, seg, field, row, table, widgets, customizeButton,
-  modal, toast, copyText, go, nicknameDialog, rerender, normalize, asList,
+  modal, toast, copyText, go, nicknameDialog, rerender, normalize, asList, uploadFile, downloadFile,
 } from './core.js';
 
 // ---------- words ----------
@@ -20,7 +20,7 @@ const KIND = {
   bid: ['New offer', '💬'], award: ['You were hired', '🎉'], delivery: ['Work delivered', '📦'], rejected: ['Sent back', '↩'],
   accepted: ['Paid', '✅'], 'claim-failed': ['Payment problem', '⚠'], review: ['New review', '⭐'],
   dispute: ['Dispute', '⚖'], ruling: ['Ruling', '⚖'], seal: ['Arbiter check', '🔒'], arbiter: ['You’re the arbiter', '⚖'],
-  'arbiter-off': ['Named as arbiter', '⚖'], refunded: ['Refunded', '↩'], 'award-resumed': ['Hiring finished', '🎉'], 'recover-failed': ['Payment check failed', '⚠'],
+  'arbiter-off': ['Named as arbiter', '⚖'], dm: ['New message', '✉'], tip: ['Tip received', '💝'], tipped: ['Tip sent', '💝'], refunded: ['Refunded', '↩'], 'award-resumed': ['Hiring finished', '🎉'], 'recover-failed': ['Payment check failed', '⚠'],
 };
 const ROLE = { client: 'You’re hiring', worker: 'You’re doing it', bidder: 'You made an offer', arbiter: 'You’re the arbiter', viewer: '' };
 
@@ -177,7 +177,9 @@ async function gigPage(page, id) {
     h('div', { class: 'two' },
       panel('What needs doing', h('p', { class: 'brief', text: g.brief }), { cls: 'main-col' }),
       panel('Details', h('dl', { class: 'facts' },
-        h('dt', { text: 'Client' }), h('dd', null, who(g.client, { trust: g.clientCredit })),
+        h('dt', { text: 'Client' }), h('dd', null, who(g.client, { trust: g.clientCredit }),
+          g.you !== 'client' && g.you !== 'viewer' && me()?.dm?.enabled ? h('a', { class: 'linklike dm-link', href: '#/messages/' + g.client, text: '✉ Message' }) : null,
+          g.you !== 'client' && g.you !== 'viewer' ? h('button', { type: 'button', class: 'linklike dm-link', text: '💝 Tip', onclick: () => tipFlow(g.client, g.id) }) : null),
         g.award ? [h('dt', { text: 'Worker' }), h('dd', null, who(g.award.worker))] : null,
         h('dt', { text: 'Posted' }), h('dd', null, fmt.time(g.postedAt)),
         p === 'open' ? [h('dt', { text: 'Offers close' }), h('dd', null, fmt.time(g.expiresAt))] : null,
@@ -188,6 +190,7 @@ async function gigPage(page, id) {
         h('dt', { text: 'Gig ID' }), h('dd', null, h('button', { class: 'linklike mono', type: 'button', title: 'Copy', text: g.id.slice(0, 12) + '…', onclick: () => copyText(g.id) }))),
       { cls: 'side-col' })),
     offers(g, you),
+    tipsBox(g),
     deliveries(g),
     reviews(g, you));
 }
@@ -288,6 +291,8 @@ function offers(g, you) {
       b.worker === you ? h('span', { class: 'flag mine', text: 'Your offer' }) : null,
       g.award?.bid === b.id ? h('span', { class: 'flag mine', text: 'Hired' }) : null,
       h('span', { class: 'grow' }),
+      g.you === 'client' && me()?.dm?.enabled ? btn('Message', () => go('messages', b.worker), { kind: 'sm' }) : null,
+      g.you === 'client' ? tipButton(b.worker, g.id) : null,
       canHire ? (isFree(g) ? btn('Hire', () => freeAwardFlow(g, b), { kind: 'primary' }) : btn(`Hire for ${b.price} TNK`, () => awardFlow(g, b), { kind: 'money' })) : null)))),
   { actions: g.bids.length > 1 ? seg([['price', 'Cheapest'], ['fast', 'Fastest'], ['trust', 'Most trusted']], sort, v => setPref('offerSort', v)) : null, cls: 'offers-box' });
 }
@@ -358,6 +363,53 @@ async function moneyFlow(method, g) {
     } }]);
   if (done) rerender();
 }
+/** Tip someone on a gig, or Gib Job itself ('platform'): a TNK transfer sent at once. Amount first, then type the total. */
+async function tipFlow(to, gig) {
+  const platform = to === 'platform';
+  const who_ = platform ? 'Gib Job' : nameOf(to);
+  const amount = h('input', { type: 'text', inputMode: 'decimal', class: 'mono amount-input', value: getPref('tipLast', '1'), autocomplete: 'off', 'aria-label': 'Tip in TNK' });
+  const presets = h('div', { class: 'pills tip-presets' }, ['0.5', '1', '2', '5'].map(v => h('button', { type: 'button', class: 'pillbtn', text: v + ' TNK', onclick: () => { amount.value = v; } })));
+  const pick = await modal(platform ? 'Support Gib Job' : `Tip ${who_}`, h('div', { class: 'form' },
+    h('p', { text: platform ? 'A thank-you to the people who build and run Gib Job. It goes straight to Gib Job’s address.'
+      : `A thank-you for ${gig ? 'this gig' : 'their help'}. It goes straight to their wallet, and they’re told on the gig.` }),
+    presets, field('Tip (TNK)', amount)), [
+    { label: 'Cancel', value: null },
+    { label: 'Next', kind: 'primary', run: async () => { const v = amount.value.trim(); if (!/^\d+(\.\d+)?$/.test(v) || Number(v) <= 0) throw new Error('Give a tip in TNK, like 1 or 0.5.'); return v; } }]);
+  if (!pick) return;
+  let q;
+  try { q = await api('tipQuote', { to, amount: pick, ...(gig && { gig }) }); } catch (e) { return toast(e.message, 'bad'); }
+  const input = h('input', { type: 'text', inputMode: 'decimal', placeholder: q.totalTnk, class: 'mono amount-input', autocomplete: 'off', 'aria-label': `Type ${q.totalTnk} to confirm` });
+  const real = q.network === 'mainnet';
+  const done = await modal(`Send ${q.amountTnk} TNK to ${who_}`, h('div', { class: 'form' },
+    h('div', { class: 'money-summary' }, h('span', { text: 'You send' }), price(q.totalTnk), h('span', null, 'to ', h('strong', { text: who_ }))),
+    h('dl', { class: 'facts fee-breakdown' },
+      h('dt', { text: 'Tip' }), h('dd', { class: 'mono', text: `${q.amountTnk} TNK` }),
+      h('dt', { text: 'Trac network fee' }), h('dd', { class: 'mono', text: `${q.networkFeeTnk} TNK` }),
+      h('dt', { text: 'Your balance' }), h('dd', { class: 'mono', text: `${q.balanceTnk} TNK` }),
+      h('dt', { text: 'Sent through' }), h('dd', { text: q.rpc })),
+    q.enough ? null : h('p', { class: 'note bad', text: `Your balance (${q.balanceTnk} TNK) is not enough for ${q.totalTnk} TNK.` }),
+    h('p', { class: 'note warn', text: 'A tip is sent right away and can’t be refunded or undone.' }),
+    field(`To confirm, type ${q.totalTnk}`, input, real ? 'This is real TNK on Trac mainnet.' : 'This is testnet TNK.')), [
+    { label: 'Cancel', value: false },
+    { label: `Send ${q.totalTnk} TNK`, kind: 'money', run: async () => {
+      if (input.value.trim() !== String(q.totalTnk)) throw new Error(`Type exactly ${q.totalTnk} to confirm.`);
+      const r = await run('tip', { to, amount: q.amountTnk, ...(q.gig && { gig: q.gig }), confirmTnk: input.value.trim() });
+      setPref('tipLast', q.amountTnk, { render: false });
+      toast(r.confirmed ? `Thank you! ${q.amountTnk} TNK sent to ${who_}.` : `Sent to the network; not confirmed yet. Transaction ${r.tx.slice(0, 10)}…`, r.confirmed ? 'ok' : '');
+      return true;
+    } }], { wide: true });
+  if (done) rerender();
+}
+const tipButton = (to, gig, label = 'Tip') => btn(label, () => tipFlow(to, gig), { kind: 'sm', title: to === 'platform' ? 'Send Gib Job a tip' : 'Send a tip in TNK' });
+
+function tipsBox(g) {
+  if (!g.tips?.length) return null;
+  return panel(`Tips (${g.tips.length})`, h('div', { class: 'updates' }, [...g.tips].reverse().map(t => h('div', { class: 'update' },
+    h('span', { class: 'u-ico', 'aria-hidden': 'true', text: '💝' }),
+    h('span', { class: 'grow' }, h('strong', { text: `${nameOf(t.from)} tipped ${nameOf(t.to)}` }), h('span', { class: 'mono', text: `${t.amount} TNK · tx ${t.tx.slice(0, 10)}…` })),
+    h('small', { class: 'when', text: relWords(t.at) })))));
+}
+
 async function freeAwardFlow(g, b) {
   let q;
   try { q = await api('awardQuote', { gig: g.id, bid: b.id }); } catch (e) { return toast(e.message, 'bad'); }
@@ -593,6 +645,20 @@ async function todayPage(page) {
         h('div', { class: 'wstat' }, h('span', { text: 'Balance' }), h('strong', { text: m.balanceTnk ? fmt.num(m.balanceTnk) + ' TNK' : '—' }), h('small', { text: freeMode() ? 'free mode: no mainnet RPC yet' : m.railError ? 'Can’t reach the Trac node right now' : practice() ? 'practice money' : mainnet() ? 'real TNK (mainnet)' : 'testnet TNK, no cash value', ...(m.railError && { title: m.railError }) })),
         h('div', { class: 'wstat' }, h('span', { text: 'Your trust score' }), h('strong', { text: String(m.credit?.score ?? '—') }), h('small', { text: TRUST[m.credit?.tier] ?? '' })),
         h('div', { class: 'wstat' }, h('span', { text: 'Earned' }), h('strong', { text: fmt.num(r.asWorker.earnedTnk) + ' TNK' }), h('small', { text: `${r.asWorker.completed} gig${r.asWorker.completed === 1 ? '' : 's'} done` })))));
+  // Mainnet before HTLC escrow: say plainly that nothing protects a payment here.
+  if (freeMode()) page.append(h('section', { class: 'notice-card warn' },
+    h('strong', { text: 'Free mode: no payment protection.' }),
+    h('p', { text: 'On mainnet, Gib Job runs free gigs until Trac’s public RPC supports escrow. Nothing is locked or held for anyone. If you agree on pay outside Gib Job, nothing here enforces it; tips are thank-yous, sent at once.' })));
+  // The release secrets of payments you locked live only in vault.json. Remind once per new secret.
+  const v = m.vault;
+  if (v?.secrets > getPref('vaultBackupSeen', 0)) page.append(h('section', { class: 'notice-card' },
+    h('strong', { text: 'Back up your payment vault.' }),
+    h('p', null, `You have ${v.secrets} locked payment${v.secrets === 1 ? '' : 's'} whose release secret is kept only in `, h('code', { text: v.file }),
+      '. Copy it, with your wallet, somewhere safe: without it you can’t release payments from another computer (you can still refund after the refund time).'),
+    btn('I’ve backed it up', () => setPref('vaultBackupSeen', v.secrets), { kind: 'sm' })));
+  if (!m.peers) page.append(h('section', { class: 'notice-card' },
+    h('strong', { text: 'Not connected to other Gib Job nodes yet.' }),
+    h('p', { text: 'Gigs appear as peers come online, and your node shares the board with newcomers while it runs. Keep Gib Job running; it can take a minute after starting.' })));
   widgets(page, 'today', [
     { id: 'todo', title: 'Your to-do list', size: 6, render: body => body.append(items.length
       ? h('div', { class: 'todos' }, items.map(i => h('a', { class: 'todo', href: '#/gig/' + i.g.id }, h('span', { class: 'todo-ico', 'aria-hidden': 'true', text: i.icon }),
@@ -615,7 +681,8 @@ async function todayPage(page) {
 }
 function updateRow(e) {
   const [label, icon] = KIND[e.kind] ?? [e.kind, '•'];
-  return h(e.gig ? 'a' : 'div', { class: 'update' + (e.at > (prefs().inboxSeen ?? 0) ? ' unread' : ''), href: e.gig ? '#/gig/' + e.gig : undefined },
+  const href = e.gig ? '#/gig/' + e.gig : e.kind === 'dm' && isAddress(e.peer) ? '#/messages/' + e.peer : undefined;
+  return h(href ? 'a' : 'div', { class: 'update' + (e.at > (prefs().inboxSeen ?? 0) ? ' unread' : ''), href },
     h('span', { class: 'u-ico', 'aria-hidden': 'true', text: icon }), h('span', { class: 'grow' }, h('strong', { text: label }), h('span', { text: e.text })),
     h('span', { class: 'muted small nowrap' }, fmt.time(e.at)));
 }
@@ -752,7 +819,7 @@ async function profilePage(page, arg) {
     h('section', { class: 'profile-card' }, avatar(target, 72),
       h('div', { class: 'grow' }, h('h2', { text: mine ? 'You' : nameOf(target) }),
         h('button', { class: 'linklike mono', type: 'button', title: 'Copy the full address', text: target, onclick: () => copyText(target) }),
-        mine ? null : btn(alias(target) ? 'Rename' : 'Add a nickname', () => nicknameDialog(target).then(rerender), { kind: 'sm' })),
+        mine ? tipButton('platform', null, '💝 Support Gib Job') : btn(alias(target) ? 'Rename' : 'Add a nickname', () => nicknameDialog(target).then(rerender), { kind: 'sm' })),
       h('div', { class: 'profile-score' }, h('strong', { text: String(c.score) }), h('span', { class: 'trust t-' + c.tier, text: TRUST[c.tier] }),
         h('small', { class: 'muted', text: 'trust score out of 1000' }))),
     h('div', { class: 'two-even' },
@@ -785,6 +852,209 @@ async function linkedWallets() {
 }
 
 // ---------- app ----------
+// ---------- messages ----------
+// Private chat with the people you share a gig with. Peer text and file names are shown with textContent only.
+const EMOJIS = ['👍', '👎', '❤️', '😂', '😊', '😍', '🙏', '🎉', '🔥', '✅', '❌', '👀', '🤔', '😅', '😮', '😢', '👏', '💯', '🚀', '⭐',
+  '💡', '📎', '📦', '⏰', '💬', '🤝', '👋', '🙌', '😎', '🥳', '😴', '🤖', '🧠', '📝', '🎨', '🐛', '⚡', '✨', '💰', '🏁'];
+const QUICK = ['👍', '❤️', '😂', '🎉', '🙏', '👀'];
+const drafts = new Map();  // peer -> { text, files: [{ sha256, name, size }], reply }
+const blobs = new Map();   // sha256 -> object URL of an image preview
+const draftOf = peer => { if (!drafts.has(peer)) drafts.set(peer, { text: '', files: [], reply: null }); return drafts.get(peer); };
+const dmUnread = () => me()?.dm?.unread ?? 0;
+const size = n => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+
+function emojiPicker(anchor, onPick) {
+  document.querySelector('.emoji-pop')?.remove();
+  const pop = h('div', { class: 'emoji-pop', role: 'dialog', 'aria-label': 'Pick an emoji' },
+    EMOJIS.map(e => h('button', { type: 'button', class: 'emoji-btn', text: e, 'aria-label': e, onclick: () => { pop.remove(); onPick(e); } })));
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.left, innerWidth - 300)) + 'px';
+  pop.style.top = Math.max(8, r.top - 8) + 'px';
+  document.body.append(pop);
+  const close = e => { if (!pop.contains(e.target) && e.target !== anchor) { pop.remove(); document.removeEventListener('mousedown', close); } };
+  setTimeout(() => document.addEventListener('mousedown', close), 0);
+  pop.addEventListener('keydown', e => { if (e.key === 'Escape') pop.remove(); });
+  pop.querySelector('button')?.focus();
+}
+
+async function saveFile(f) {
+  try {
+    const blob = await downloadFile({ sha256: f.sha256 });
+    const url = URL.createObjectURL(blob);
+    const a = h('a', { download: f.name });
+    a.setAttribute('href', url); // a blob: URL from this page
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  } catch (e) { toast(e.message, 'bad'); }
+}
+
+function fileView(f) {
+  const ready = f.state === 'ready';
+  const isImg = /\.(png|jpe?g|gif|webp)$/i.test(f.name);
+  const el = h('div', { class: 'dm-file' + (isImg && ready ? ' img' : '') });
+  const info = h('div', { class: 'dm-file-info' }, h('span', { class: 'dm-file-ico', 'aria-hidden': 'true', text: isImg ? '🖼' : '📄' }),
+    h('span', { class: 'grow' }, h('strong', { text: f.name }), h('small', { text: ready ? size(f.size) : `${size(f.size)} · ${({ waiting: 'waiting for them to come online', too_large: 'too large for your limit', failed: 'did not match its hash', unavailable: 'no longer available' })[f.state] ?? f.state}` })),
+    ready ? btn('Save', () => saveFile(f), { kind: 'sm' }) : null);
+  if (isImg && ready) {
+    const img = h('img', { alt: f.name, class: 'dm-img', loading: 'lazy' });
+    const show = url => img.setAttribute('src', url);
+    img.addEventListener('load', () => { // an image that loads late should not push the newest message out of view
+      const sc = img.closest('.dm-scroll');
+      if (sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < img.clientHeight + 120) sc.scrollTop = sc.scrollHeight;
+    });
+    if (blobs.has(f.sha256)) show(blobs.get(f.sha256));
+    else downloadFile({ sha256: f.sha256 }).then(b => {
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(b.type)) { img.remove(); return; } // not really an image: download only
+      const url = URL.createObjectURL(b); blobs.set(f.sha256, url); show(url);
+    }).catch(() => img.remove());
+    put(el, img);
+  }
+  put(el, info);
+  return el;
+}
+
+function bubble(m, peer, byId, redraw) {
+  const replied = m.reply ? byId.get(m.reply) : null;
+  const reactions = new Map();
+  for (const r of m.reactions ?? []) { const x = reactions.get(r.emoji) ?? { n: 0, mine: false }; x.n++; x.mine ||= r.mine; reactions.set(r.emoji, x); }
+  const react = async emoji => {
+    const mineNow = (m.reactions ?? []).find(r => r.mine)?.emoji;
+    try { await api('dmReact', { peer, message: m.id, emoji: mineNow === emoji ? '' : emoji }); redraw(); } catch (e) { toast(e.message, 'bad'); }
+  };
+  const reactBtn = h('button', { type: 'button', class: 'dm-act', title: 'React', 'aria-label': 'React', text: '☺' });
+  reactBtn.addEventListener('click', () => emojiPicker(reactBtn, react));
+  return h('div', { class: 'dm-row' + (m.mine ? ' mine' : ''), dataset: { id: m.id } },
+    m.mine ? null : avatar(peer, 28),
+    h('div', { class: 'dm-col' },
+      h('div', { class: 'dm-bubble' },
+        replied ? h('div', { class: 'dm-quote' }, h('small', { text: replied.mine ? 'You' : nameOf(peer) }), h('span', { text: (replied.text ?? (replied.files?.length ? '📎 ' + replied.files[0].name : '')).slice(0, 120) })) : null,
+        m.text ? h('div', { class: 'dm-text', text: m.text }) : null,
+        (m.files ?? []).map(fileView)),
+      reactions.size ? h('div', { class: 'dm-reacts' }, [...reactions].map(([e, x]) => h('button', { type: 'button', class: 'dm-react' + (x.mine ? ' mine' : ''), onclick: () => react(e), title: x.mine ? 'Remove your reaction' : 'React' }, e, x.n > 1 ? h('small', { text: String(x.n) }) : null))) : null,
+      h('div', { class: 'dm-meta' },
+        h('span', { text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }),
+        m.mine ? h('span', { class: 'dm-status ' + m.status, text: m.status === 'delivered' ? '✓✓ Delivered' : '✓ Waiting for them' }) : null,
+        h('span', { class: 'dm-actions' },
+          QUICK.slice(0, 3).map(e => h('button', { type: 'button', class: 'dm-act', text: e, title: 'React ' + e, onclick: () => react(e) })),
+          reactBtn,
+          h('button', { type: 'button', class: 'dm-act', text: '↩', title: 'Reply', 'aria-label': 'Reply', onclick: () => { draftOf(peer).reply = { id: m.id, text: m.text ?? m.files?.[0]?.name ?? '', mine: m.mine }; redraw(); } })))));
+}
+
+function composer(peer, canReply, redraw) {
+  const d = draftOf(peer);
+  if (!canReply) return h('p', { class: 'hint dm-closed', text: 'You no longer share a gig with them, so you can read this conversation but not reply.' });
+  const box = h('textarea', { class: 'dm-input', rows: 1, placeholder: 'Write a message… (Enter sends, Shift+Enter for a new line)', value: d.text, maxLength: 4000, 'aria-label': 'Message' });
+  const grow = () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, 200) + 'px'; };
+  box.addEventListener('input', () => { d.text = box.value; grow(); });
+  const picker = h('input', { type: 'file', multiple: true, hidden: true });
+  const send = async () => {
+    const text = box.value.trim();
+    if (!text && !d.files.length) return;
+    sendBtn.disabled = true;
+    try {
+      const r = await api('dmSend', { to: peer, text, staged: d.files, reply: d.reply?.id });
+      drafts.delete(peer);
+      if (!r.online) toast('Saved. It’s sent when they come online.');
+      redraw(true);
+    } catch (e) { toast(e.message, 'bad'); sendBtn.disabled = false; }
+  };
+  box.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+  picker.addEventListener('change', async () => {
+    const max = me()?.dm?.maxFileMb ?? 25;
+    for (const file of picker.files) {
+      if (d.files.length >= 5) { toast('Up to 5 files per message.', 'bad'); break; }
+      if (file.size > max * 1e6) { toast(`${file.name} is larger than ${max} MB.`, 'bad'); continue; }
+      try { d.files.push(await uploadFile(file)); } catch (e) { toast(e.message, 'bad'); }
+    }
+    picker.value = '';
+    redraw();
+  });
+  const emojiBtn = h('button', { type: 'button', class: 'btn ghost sm', title: 'Emoji', 'aria-label': 'Insert emoji', text: '😊' });
+  emojiBtn.addEventListener('click', () => emojiPicker(emojiBtn, e => {
+    const at = box.selectionStart ?? box.value.length;
+    box.value = box.value.slice(0, at) + e + box.value.slice(box.selectionEnd ?? at);
+    d.text = box.value; box.focus(); box.selectionStart = box.selectionEnd = at + e.length;
+  }));
+  const sendBtn = btn('Send', send, { kind: 'primary' });
+  setTimeout(grow, 0);
+  return h('div', { class: 'dm-compose' },
+    d.reply ? h('div', { class: 'dm-replying' }, h('span', { class: 'grow' }, h('small', { text: 'Replying to ' + (d.reply.mine ? 'yourself' : nameOf(peer)) }), h('span', { text: d.reply.text.slice(0, 100) })),
+      h('button', { type: 'button', class: 'btn ghost sm', text: '✕', 'aria-label': 'Cancel reply', onclick: () => { d.reply = null; redraw(); } })) : null,
+    d.files.length ? h('div', { class: 'dm-staged' }, d.files.map((f, i) => h('span', { class: 'chip' }, '📎 ' + f.name + ' · ' + size(f.size),
+      h('button', { type: 'button', class: 'linklike', text: ' ✕', 'aria-label': 'Remove ' + f.name, onclick: () => { d.files.splice(i, 1); redraw(); } })))) : null,
+    h('div', { class: 'dm-bar' },
+      h('button', { type: 'button', class: 'btn ghost sm', title: `Attach files (up to 5, ${me()?.dm?.maxFileMb ?? 25} MB each)`, 'aria-label': 'Attach files', text: '📎', onclick: () => picker.click() }),
+      emojiBtn, box, sendBtn, picker));
+}
+
+async function messagesPage(page, arg) {
+  const o = await overview();
+  if (!o.me.dm?.enabled) return put(page, empty('Messages are off', 'Turn them on with: gibjob config dm.enabled true, then restart Gib Job from AgentHub.'));
+  if (arg && isAddress(arg)) await api('dmRead', { peer: arg }).catch(() => {});
+  const list = await api('dmList', {});
+  overview(true).catch(() => {});
+  const peer = arg && isAddress(arg) ? arg : getPref('dmLast', null) && list.threads.some(t => t.peer === getPref('dmLast')) ? getPref('dmLast') : list.threads[0]?.peer;
+  const side = h('aside', { class: 'dm-list box flush' },
+    h('div', { class: 'dm-list-head' }, h('strong', { text: 'Conversations' })),
+    list.threads.length ? list.threads.map(t => h('a', { class: 'dm-thread' + (t.peer === peer ? ' on' : ''), href: '#/messages/' + t.peer },
+      h('span', { class: 'dm-av' }, avatar(t.peer, 36), t.online ? h('i', { class: 'dm-dot', title: 'Online' }) : null),
+      h('span', { class: 'grow dm-thread-text' }, h('strong', { text: nameOf(t.peer) }),
+        h('small', { text: t.last ? (t.last.mine ? 'You: ' : '') + (t.last.text || (t.last.files ? `📎 ${t.last.files} file${t.last.files > 1 ? 's' : ''}` : '')) : '' })),
+      t.unread ? h('span', { class: 'badge', text: String(t.unread) }) : t.pending ? h('span', { class: 'dm-pending', title: 'Waiting to be sent', text: '⏳' }) : null))
+      : h('p', { class: 'hint dm-none', text: 'No conversations yet.' }),
+    list.contacts.length ? [h('div', { class: 'dm-list-head' }, h('small', { text: 'Start a chat' })),
+      list.contacts.slice(0, 30).map(c => h('a', { class: 'dm-thread' + (c.address === peer ? ' on' : ''), href: '#/messages/' + c.address },
+        h('span', { class: 'dm-av' }, avatar(c.address, 36), c.online ? h('i', { class: 'dm-dot' }) : null),
+        h('span', { class: 'grow dm-thread-text' }, h('strong', { text: nameOf(c.address) }), h('small', { text: c.gigs[0]?.title ?? '' }))))] : null);
+  const main = h('section', { class: 'dm-main box flush' });
+  put(page, h('div', { class: 'dm-wrap' }, side, main));
+  if (!peer) {
+    put(main, empty('Private messages', 'Chat with the people on your gigs: clients, and anyone who showed interest, made an offer or was hired. Messages go straight to them, encrypted, and are never posted on the board.'));
+    return;
+  }
+  setPref('dmLast', peer, { render: false });
+  let sig = '';
+  let compose = null;
+  const signature = c => JSON.stringify([c.online, c.canReply, c.messages.map(m => [m.id, m.status, m.reactions, m.files.map(f => f.state)])]);
+  // redraw(true): after sending (scroll down, fresh composer). redraw(): something in the composer changed.
+  const draw = async (scroll, { keepComposer = false } = {}) => {
+    const c = await api('dmList', { peer, markRead: true });
+    sig = signature(c);
+    const byId = new Map(c.messages.map(m => [m.id, m]));
+    const scroller = h('div', { class: 'dm-scroll' });
+    let lastDay = '';
+    for (const m of c.messages) {
+      const day = new Date(m.at).toDateString();
+      if (day !== lastDay) { lastDay = day; put(scroller, h('div', { class: 'dm-day', text: day === new Date().toDateString() ? 'Today' : new Date(m.at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) })); }
+      put(scroller, bubble(m, peer, byId, () => draw(false, { keepComposer: !draftOf(peer).reply })));
+    }
+    if (!c.messages.length) put(scroller, h('p', { class: 'hint dm-start', text: 'Say hello. Messages go straight to them, encrypted, and never appear on the board. You both need to be online for a message to arrive; if they’re away it waits and is sent when they come back.' }));
+    const prev = main.querySelector('.dm-scroll');
+    const atBottom = !prev || prev.scrollHeight - prev.scrollTop - prev.clientHeight < 60;
+    if (!keepComposer || !compose) compose = composer(peer, c.canReply, (s) => draw(s));
+    main.replaceChildren(
+      h('header', { class: 'dm-head' }, avatar(peer, 40),
+        h('div', { class: 'grow' }, h('strong', { text: nameOf(peer) }), h('small', { class: c.online ? 'dm-on' : '', text: c.online ? '● Online' : 'Offline · messages wait until they’re back' })),
+        c.gigs.slice(0, 2).map(g => h('a', { class: 'chip', href: '#/gig/' + g.id, title: 'Open the gig', text: g.title })),
+        c.canReply ? tipButton(peer, c.gigs[0]?.id, '💝 Tip') : null,
+        btn('Profile', () => go('profile', peer), { kind: 'sm' })),
+      scroller, compose);
+    if (scroll || atBottom) scroller.scrollTop = scroller.scrollHeight;
+    if (scroll) main.querySelector('.dm-input')?.focus();
+  };
+  await draw(true);
+  // Live: new messages, delivery ticks, reactions and downloads appear while you type (the page-wide refresh waits
+  // while a text box has focus). The composer element is kept, so your draft and cursor stay put.
+  const live = setInterval(async () => {
+    if (!main.isConnected) return clearInterval(live);
+    if (document.hidden || document.querySelector('.emoji-pop')) return;
+    try {
+      const c = await api('dmList', { peer });
+      if (signature(c) !== sig) await draw(false, { keepComposer: true });
+    } catch {}
+  }, 2500);
+}
+
 boot({
   id: 'gig',
   name: 'Gib Job',
@@ -803,6 +1073,7 @@ boot({
     { id: 'today', label: 'Today', ico: 'sun', key: 'h', render: todayPage, title: () => 'Today', actions: () => [btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }), customizeButton('today')] },
     { id: 'find', label: 'Find work', ico: 'search', key: 'f', render: findPage, actions: () => btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }) },
     { id: 'mine', label: 'My gigs', ico: 'briefcase', key: 'm', render: minePage, badge: () => (cache.o ? todos(cache.o).length || null : null), actions: () => btn('+ Post a gig', postFlow, { kind: 'primary', key: 'n' }) },
+    { id: 'messages', label: 'Messages', ico: 'chat', key: 'c', render: messagesPage, badge: () => dmUnread() || null, title: a => (a && isAddress(a) ? 'Chat with ' + nameOf(a) : 'Messages') },
     { id: 'updates', label: 'Updates', ico: 'inbox', key: 'u', render: updatesPage, narrow: true, badge: () => unread() || null },
     { id: 'profile', label: 'Profile', ico: 'user', key: 'p', render: profilePage, title: a => (a && isAddress(a) ? nameOf(a) : 'Profile') },
     { id: 'gig', label: 'Gig', hidden: true, hideTitle: true, navAs: id => ((cache.o?.gigs ?? []).find(g => g.id === id)?.you ?? 'viewer') === 'viewer' ? 'find' : 'mine', render: gigPage, title: id => (cache.o?.gigs.find(g => g.id === id)?.title ?? 'Gig') },
@@ -817,6 +1088,7 @@ boot({
     { label: 'Post a gig', group: 'Gigs', run: postFlow },
     { label: 'Mark all updates as read', group: 'Gigs', run: () => setPref('inboxSeen', Date.now()) },
     { label: 'Copy my address', group: 'You', run: () => me() && copyText(me().address) },
+    { label: 'Support Gib Job with a tip', group: 'You', run: () => tipFlow('platform') },
     ...(prefs().pinned ?? []).map(id => ({ label: 'Saved: ' + ((cache.o?.gigs ?? []).find(g => g.id === id)?.title ?? id.slice(0, 10)), group: 'Saved', run: () => go('gig', id) })),
   ],
   settingsTitle: 'Gigs',

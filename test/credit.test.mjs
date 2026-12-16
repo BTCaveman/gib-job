@@ -260,3 +260,23 @@ test('config: credit anchors can be given as a comma-separated string', async t 
   assert.equal(config.credit.minWorkerScore, 400);
   assert.equal(config.credit.minClientScore, 0);
 });
+
+test('repeat gigs with one counterparty count less and less: breadth beats a farmed pair', () => {
+  const now = Date.now();
+  const me = 'testtrac1me', farm = 'testtrac1farmer', broad = 'testtrac1broad';
+  const clients = Array.from({ length: 20 }, (_, i) => `testtrac1client${i}`);
+  const outcomes = [];
+  let n = 0;
+  const done = (client, worker) => outcomes.push({ kind: 'completed', gig: (n++).toString(16).padStart(64, '0'), client, worker,
+    amount: '5', at: now - 30 * DAY + n, workerRating: 5, clientRating: 5 });
+  // Both clients are trusted (I worked with them), so the cap does not hide the difference.
+  for (let i = 0; i < 20; i++) done(me, farm);           // one client, 20 gigs
+  for (const c of clients) done(c, broad);                // 20 clients, one gig each
+  for (const c of clients) done(me, c);                   // I know every one of those clients
+  const model = new CreditModel({ outcomes: () => outcomes }, { anchors: [me], verified: () => true, now });
+  const f = model.score(farm), b = model.score(broad);
+  assert.equal(f.counts.repeat, 19);
+  assert.ok(f.reasons.some(r => /repeat work/.test(r)));
+  assert.ok(b.score > f.score, `broad ${b.score} should beat farmed ${f.score}`);
+  assert.ok(f.factors.volume < b.factors.volume);
+});

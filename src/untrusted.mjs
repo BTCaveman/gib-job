@@ -29,11 +29,31 @@ function markGig(g, flag) {
  * top-level _warning. Arrays (list, inbox) come back as { items, _warning }. Panel data is left untouched: it is
  * rendered by the AgentHub page, not read by an agent.
  */
+// Direct messages: text and file names are written by the other side.
+function markDm(out, flag) {
+  const msgs = Array.isArray(out.messages) ? out.messages : [];
+  for (const m of [...msgs, ...(out.id && out.from ? [out] : [])]) {
+    if (m.mine) continue;
+    rename(m, 'text', flag);
+    for (const f of m.files ?? []) rename(f, 'name', flag);
+  }
+  for (const t of out.threads ?? []) if (t.last && !t.last.mine) rename(t.last, 'text', flag);
+  for (const g of [...(out.gigs ?? []), ...(out.threads ?? []).flatMap(t => t.gigs ?? []), ...(out.contacts ?? []).flatMap(c => c.gigs ?? [])]) rename(g, 'title', flag);
+  if (out.sha256 && out.mine === false) rename(out, 'name', flag);
+}
+
+const DM_METHODS = new Set(['dmList', 'dmMessages', 'dmThreads', 'dmContacts', 'dmSend', 'dmFile', 'dmReact']);
+
 export function markAgentOutput(method, result) {
   if (method === 'panel' || !result || typeof result !== 'object') return result;
   const flag = { touched: false };
   let out;
-  if (Array.isArray(result)) {
+  if (DM_METHODS.has(method)) {
+    out = Array.isArray(result) ? { items: structuredClone(result) } : structuredClone(result);
+    if (method === 'dmThreads') out = { threads: out.items };
+    if (method === 'dmContacts') out = { contacts: out.items };
+    markDm(out, flag);
+  } else if (Array.isArray(result)) {
     const items = structuredClone(result);
     if (method === 'inbox') for (const e of items) rename(e, 'text', flag); // event text embeds peer titles and reasons
     else for (const g of items) markGig(g, flag);

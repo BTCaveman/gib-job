@@ -9,6 +9,8 @@ import { signMessage, verifyMessage, isAddress, FREE_RAIL } from './protocol.mjs
 import { Uptime } from './uptime.mjs';
 import { sealSecret, openSeal } from './arbiter.mjs';
 import { Gossip } from './p2p.mjs';
+import { DirectMessages, DM_LIMITS } from './dm.mjs';
+import { Tipper, PUBLIC_RPC, TIP_DEFAULTS, toUnits } from './tip.mjs';
 import { estimateOdds } from './odds.mjs';
 import { CreditModel, STANDING, paymentClass } from './credit.mjs';
 import { feeUnits, feeRecipientFor, feeProblems, feePercent } from './fee.mjs';
@@ -58,6 +60,13 @@ export const DEFAULTS = Object.freeze({
   // (defaults to rpcUrl) and maxAwardTnk (default 1). Mainnet always uses the trac-htlc rail, never practice money.
   // Without rpcUrl, mainnet runs in free mode: free gigs only (budget 0, nothing locked, no RPC needed).
   mainnet: { rpcUrl: null, chainRpcUrl: null, maxAwardTnk: NETWORKS.mainnet.maxAwardTnk },
+  // Direct messages (v0.12) with the people you share a gig with. Private and peer to peer; both sides must be online.
+  // maxFileMb caps each attachment you send or download (at most 100).
+  dm: { enabled: true, maxFileMb: DM_LIMITS.maxFileMb },
+  // Tips (v0.12): a plain TNK transfer to someone on your gig, or to Gib Job. rpcUrl: a Trac RPC that relays
+  // transfers; by default Trac's public RPC on mainnet, and rail.rpcUrl on testnet. maxTnk: the largest single tip
+  // (default 5 on mainnet, 10 on testnet). Tips need no HTLC, so they work in free mode.
+  tips: { rpcUrl: null, maxTnk: null },
 });
 
 export function privateDir(path) {
@@ -80,6 +89,10 @@ export function loadConfig(data) {
   if (typeof credit.anchors === 'string') credit.anchors = credit.anchors.split(',').map(a => a.trim()).filter(Boolean);
   if (typeof credit.trustTracWhitelisted === 'string') credit.trustTracWhitelisted = credit.trustTracWhitelisted !== 'false';
   const arbiter = { ...DEFAULTS.arbiter, ...saved.arbiter };
+  const dm = { ...DEFAULTS.dm, ...saved.dm };
+  const tips = { ...DEFAULTS.tips, ...saved.tips };
+  if (typeof dm.enabled === 'string') dm.enabled = dm.enabled !== 'false' && dm.enabled !== 'off';
+  dm.maxFileMb = Math.min(Math.max(Number(dm.maxFileMb) || DM_LIMITS.maxFileMb, 1), DM_LIMITS.hardMaxFileMb);
   if (typeof arbiter.enabled === 'string') arbiter.enabled = arbiter.enabled === 'true';
   const network = saved.network ?? DEFAULTS.network;
   networkInfo(network); // only testnet or mainnet
@@ -92,11 +105,11 @@ export function loadConfig(data) {
     credit.chainRpcUrl = mainnet.chainRpcUrl ?? null; // never the testnet one: it would read the wrong network
   }
   return { ...DEFAULTS, ...saved, network, rail, limits, credit, mainnet,
-    dashboard: { ...DEFAULTS.dashboard, ...saved.dashboard }, arbiter, rocket: { ...DEFAULTS.rocket, ...saved.rocket } };
+    dashboard: { ...DEFAULTS.dashboard, ...saved.dashboard }, arbiter, dm, tips, rocket: { ...DEFAULTS.rocket, ...saved.rocket } };
 }
 
 export class GigNode {
-  constructor({ data, wallet, rail, config = loadConfig(data), bootstrap, gossip = true, rocket }) {
+  constructor({ data, wallet, rail, config = loadConfig(data), bootstrap, gossip = true, rocket, tipFetch }) {
     this.data = privateDir(data);
     this.wallet = wallet;
     this.address = wallet.address;
@@ -130,6 +143,8 @@ export class GigNode {
     this.rocket = rocket ?? new RocketClient({ port: Number(rc.port ?? ROCKET_PORT), app: rc.app ?? ROCKET_APP_ID });
     this.rocketChecks = new Map(); // address -> { rocket, confirmed, handle, error, at }
     this.awarding = new Set(); // gigs with an award in flight: never prepare two locks for one gig at once
+    this.tipFetch = tipFetch;   // tests: a fake RPC for tips
+    this.tipChecks = new Map(); // tx -> { ok, at }: tips to this node, checked on chain
     this.settled = new Set(); // gigs whose escrow is no longer LOCKED: stop polling them
     this.eventsAppended = 0;  // appends since the events file was last compacted
     this.#load();
@@ -183,9 +198,10 @@ export class GigNode {
     if (this.useGossip) {
       this.gossip = new Gossip({
         network: this.config.network, bootstrap: this.bootstrap, dataDir: join(this.data, 'intercom'),
-        ingest: raw => this.ingest(raw, { remote: true }), history: () => this.board.recent(),
+        ingest: raw => this.ingest(raw, { remote: true }), history: limit => this.board.recent(limit),
       });
       await this.gossip.start();
+      if (this.config.dm?.enabled !== false) await this.#startDm();
     }
     await this.recover();
     this.sweep();
@@ -213,6 +229,7 @@ export class GigNode {
     clearInterval(this.verifyTimer);
     clearInterval(this.serviceTimer);
     clearInterval(this.uptimeTimer);
+    await this.dm?.stop();
     await this.gossip?.stop();
   }
 
@@ -255,8 +272,8 @@ export class GigNode {
     return message;
   }
 
-  #event(kind, gig, text) {
-    const event = { at: Date.now(), kind, gig, text };
+  #event(kind, gig, text, extra) {
+    const event = { at: Date.now(), kind, gig, text, ...extra };
     this.events.push(event);
     if (this.events.length > 500) this.events.shift();
     appendFileSync(this.eventsFile, JSON.stringify(event) + '\n', { mode: 0o600 });
@@ -277,6 +294,10 @@ export class GigNode {
     const g = this.board.gigs.get(gigId);
     if (!g) return;
     if (m.type === 'bid' && g.client === this.address) this.#event('bid', gigId, `New ${g.free ? 'offer' : 'bid'} on "${g.title}": ${g.free ? 'free' : m.body.price + ' TNK'}, ${m.body.etaHours}h.`);
+    if (m.type === 'tip' && m.body.to === this.address && g.tips?.some(t => t.tx === m.body.tx)) {
+      this.#event('tip', gigId, `${m.author} says they tipped you ${m.body.amount} TNK for "${g.title}". Gib Job checks the transaction on chain.`, { peer: m.author });
+      this.#checkTip(m.body.tx, m.author, m.body.amount).catch(() => {});
+    }
     if (m.type === 'award' && m.body.worker === this.address && g.award?.worker === this.address) {
       this.#event('award', gigId, g.award.free ? `You were picked for the free gig "${g.title}". No payment is involved.`
         : `You won "${g.title}" for ${m.body.amount} TNK. Verify the escrow before starting.`);
@@ -365,6 +386,163 @@ export class GigNode {
     return this.rail;
   }
 
+  // ---------- direct messages ----------
+
+  async #startDm() {
+    this.dm = new DirectMessages({
+      swarm: this.gossip.swarm, wallet: this.wallet, network: this.config.network, dir: join(this.data, 'dm'),
+      allowed: address => this.#dmAllowed(address), maxFileMb: this.config.dm?.maxFileMb,
+    });
+    this.gossip.on('connection', stream => this.dm.attach(stream));
+    for (const stream of this.gossip.swarm.connections) if (stream.userData) this.dm.attach(stream);
+    // The inbox names who wrote, never what they wrote: message text is peer-written and stays in gig_dm_list.
+    this.dm.on('message', ({ peer, files }) => this.#event('dm', null, `New message from ${peer}${files ? ` with ${files} file${files > 1 ? 's' : ''}` : ''}. Read it with gig_dm_list.`, { peer }));
+    await this.dm.start();
+  }
+
+  /** The gigs two addresses share: one is the client, the other showed interest, made an offer or was hired. */
+  #sharedGigs(a, b = this.address) {
+    const out = [];
+    for (const g of this.board.gigs.values()) {
+      const parties = new Set([...g.bids.map(x => x.worker), ...g.interested.map(x => x.author), ...[...(g.bidHistory?.values?.() ?? [])].map(x => x.worker), g.award?.worker].filter(Boolean));
+      if ((g.client === b && parties.has(a)) || (g.client === a && parties.has(b))) out.push(g);
+    }
+    return out;
+  }
+
+  #dmAllowed(address) { return address !== this.address && this.#sharedGigs(address).length > 0; }
+
+  #needDm() {
+    if (!this.dm) throw new Error(this.config.dm?.enabled === false ? 'Direct messages are off. Turn them on with: gibjob config dm.enabled true, then restart Gib Job.' : 'Direct messages start with Gib Job; it is not connected yet.');
+    return this.dm;
+  }
+
+  #gigRefs(address) {
+    return this.#sharedGigs(address).map(g => ({ id: g.id, title: g.title, phase: g.phase, you: role(g, this.address) }));
+  }
+
+  /** People you can message: everyone you share a gig with, with or without a conversation yet. */
+  dmContacts() {
+    const dm = this.#needDm();
+    const people = new Map();
+    for (const g of this.board.gigs.values()) {
+      const parties = new Set([g.client, ...g.bids.map(x => x.worker), ...g.interested.map(x => x.author), g.award?.worker].filter(Boolean));
+      if (!parties.has(this.address)) continue;
+      const others = g.client === this.address ? [...parties].filter(a => a !== this.address) : [g.client];
+      for (const a of others) if (!people.has(a)) people.set(a, true);
+    }
+    return [...people.keys()].map(address => ({ address, online: dm.online(address), credit: this.#creditBrief(address), gigs: this.#gigRefs(address) }));
+  }
+
+  dmThreads() {
+    return this.#needDm().threadList().map(t => ({ ...t, credit: this.#creditBrief(t.peer), gigs: this.#gigRefs(t.peer), canReply: this.#dmAllowed(t.peer) }));
+  }
+
+  dmMessages({ peer, limit = 50, before, markRead = false }) {
+    const dm = this.#needDm();
+    const messages = dm.messages(peer, { limit, before });
+    dm.connect(peer);
+    if (markRead) dm.markRead(peer);
+    return { peer, online: dm.online(peer), canReply: this.#dmAllowed(peer), gigs: this.#gigRefs(peer), messages };
+  }
+
+  /** Send a DM. files: absolute paths (agents; hidden folders and key files refused). staged: files the dashboard uploaded. */
+  async dmSend({ to, text, files = [], staged = [], reply }) {
+    const dm = this.#needDm();
+    if (typeof text === 'string') text = text.replace(/\r\n/g, '\n').trim();
+    const list = [...(staged ?? [])];
+    for (const path of files ?? []) list.push(await dm.stageFile(path, { dataDir: this.data }));
+    const sent = dm.send({ to, text: text || undefined, files: list, reply });
+    return { ...sent, delivered: sent.status === 'delivered', online: dm.online(to),
+      note: dm.online(to) ? 'Sent.' : 'Waiting: it is sent when they come online (both sides must be online).' };
+  }
+
+  /** gig_dm_list: with peer, that conversation; without, every conversation and who else you could write to. */
+  dmList({ peer, limit, before, markRead } = {}) {
+    if (peer) return this.dmMessages({ peer, limit, before, markRead });
+    const threads = this.dmThreads();
+    const have = new Set(threads.map(t => t.peer));
+    return { threads, contacts: this.dmContacts().filter(c => !have.has(c.address)) };
+  }
+
+  dmReact({ peer, message, emoji }) { return this.#needDm().react({ peer, target: message, emoji }); }
+
+  dmRead({ peer }) { return this.#needDm().markRead(peer); }
+
+  dmFile({ sha256 }) { return this.#needDm().fileInfo(sha256); }
+
+  /** Dashboard only: bytes the owner picked in the browser. */
+  dmStage({ name, bytes }) { return this.#needDm().stageBytes(bytes, name); }
+
+  // ---------- tips ----------
+
+  get #baseNetwork() { return String(this.config.network).split(':')[0]; }
+
+  #tipper() {
+    if (this.tipperCache) return this.tipperCache;
+    const net = this.#baseNetwork;
+    const rpcUrl = this.config.tips?.rpcUrl ?? (net === 'mainnet' ? PUBLIC_RPC.mainnet : (this.rail?.name === 'trac-htlc' ? this.config.rail?.rpcUrl : null));
+    if (!rpcUrl) throw new Error('Tips need a Trac RPC. On testnet, use the trac-htlc rail or set tips.rpcUrl.');
+    this.tipperCache = new Tipper({ network: net, rpcUrl, wallet: this.wallet, logFile: join(this.data, 'tips.json'),
+      maxTnk: this.config.tips?.maxTnk ?? TIP_DEFAULTS.maxTnk[net], ...(this.tipFetch && { fetchImpl: this.tipFetch, pollMs: 10 }) });
+    return this.tipperCache;
+  }
+
+  /** Who a tip goes to: "platform" (Gib Job), or an address you share a gig with. */
+  #tipTarget({ to, gig }) {
+    if (to === 'platform') {
+      const fr = feeRecipientFor(this.address);
+      if (!fr) throw new Error('Gib Job has no tip address on this network.');
+      return { address: fr, platform: true, gig: null };
+    }
+    if (!isAddress(to) || to === this.address) throw new Error('Give the address to tip, or "platform" to tip Gib Job.');
+    const shared = this.#sharedGigs(to);
+    if (!shared.length) throw new Error('You can tip people you share a gig with (the client, or someone who showed interest, made an offer or was hired), or "platform".');
+    const g = gig ? shared.find(x => x.id === gig) : shared.find(x => x.state === 'completed') ?? shared[0];
+    if (!g) throw new Error('You do not share that gig with them.');
+    return { address: to, platform: false, gig: g.id };
+  }
+
+  /** What a tip costs: the tip plus the network fee. Moves nothing. */
+  async tipQuote({ to, amount, gig }) {
+    const target = this.#tipTarget({ to, gig });
+    const q = await this.#tipper().quote({ to: target.address, amount });
+    return { ...q, platform: target.platform, gig: target.gig, recipient: target.platform ? 'Gib Job' : target.address };
+  }
+
+  /** MONEY. Send a tip. confirmTnk must equal tipQuote's totalTnk. A tip to a person is recorded on the gig. */
+  async tip({ to, amount, gig, confirmTnk, again = false }) {
+    const target = this.#tipTarget({ to, gig });
+    const sent = await this.#tipper().send({ to: target.address, amount, confirmTnk, again,
+      memo: { platform: target.platform, ...(target.gig && { gig: target.gig }) } });
+    if (!target.platform) this.#publish('tip', { gig: target.gig, to: target.address, amount: sent.amountTnk, tx: sent.tx });
+    this.#event('tipped', target.gig, `You tipped ${target.platform ? 'Gib Job' : target.address} ${sent.amountTnk} TNK.${sent.confirmed ? '' : ' Not confirmed yet; check tips later.'}`);
+    return { tx: sent.tx, confirmed: sent.confirmed, amountTnk: sent.amountTnk, networkFeeTnk: sent.feeTnk, to: target.platform ? 'platform' : target.address, gig: target.gig };
+  }
+
+  async #checkTip(tx, from, amount) {
+    if (this.tipChecks.get(tx)?.ok) return true;
+    let ok = false;
+    try { ok = await this.#tipper().verify({ tx, from, to: this.address, amount }); } catch {}
+    this.tipChecks.set(tx, { ok, at: Date.now() });
+    return ok;
+  }
+
+  /** Tips you sent (from your log) and tips the board says you received, with whether each was found on chain. */
+  async tips({ limit = 50 } = {}) {
+    let sent = [];
+    try { sent = await this.#tipper().refresh(); } catch {}
+    const received = [];
+    for (const g of this.board.gigs.values()) for (const t of g.tips ?? []) if (t.to === this.address) received.push({ ...t, gig: g.id, title: g.title });
+    received.sort((a, b) => b.at - a.at);
+    for (const t of received.slice(0, 20)) if (!this.tipChecks.has(t.tx)) await this.#checkTip(t.tx, t.from, t.amount);
+    return {
+      sent: sent.slice(-limit).reverse(),
+      received: received.slice(0, limit).map(t => ({ ...t, verified: this.tipChecks.get(t.tx)?.ok ?? null })),
+      maxTnk: this.config.tips?.maxTnk ?? TIP_DEFAULTS.maxTnk[this.#baseNetwork],
+    };
+  }
+
   // ---------- read ----------
 
   async me() {
@@ -374,6 +552,9 @@ export class GigNode {
     return {
       address: this.address, network: this.config.network, rail: this.rail?.name ?? 'none', freeOnly: this.freeOnly,
       balanceTnk: balance, ...(railError && { railError }), peers: this.gossip?.peerCount ?? 0,
+      dm: this.dm ? { enabled: true, unread: this.dm.threadList().reduce((n, t) => n + t.unread, 0), maxFileMb: this.dm.maxFileBytes / 1e6 } : { enabled: false },
+      // Release secrets for escrows this node locked: lost with vault.json, so the owner is reminded to back it up.
+      vault: { secrets: Object.keys(this.vault ?? {}).filter(k => k !== 'stale').length, file: this.vaultFile },
       gigs: this.board.gigs.size, limits: this.config.limits, reputation: this.board.reputation(this.address),
       credit: this.#creditBrief(this.address),
       creditService: { provider: this.#serviceUrl() ? 'agent-credit (with built-in fallback)' : 'built-in', ...this.service },

@@ -1,5 +1,5 @@
-// Gib Job over Intercom (Trac-Systems/intercom). Keep this file identical in gib-job and agent-credit, apart from
-// the protocol import path.
+// trac-kit 1.0.0 src/p2p.mjs sha256:9ca005157910cccc (shared code: edit it in trac-kit, then run its sync.mjs)
+// Gib Job over Intercom (Trac-Systems/intercom).
 //
 // - Live messages travel on an Intercom sidechannel, one per board network: `gib-job/v1/<network>`. Intercom's
 //   managed sidechannel (vendored in vendor/intercom/) signs every frame with this node's Intercom key, asks a small
@@ -94,6 +94,7 @@ export class Gossip extends EventEmitter {
     this.swarm.on('connection', stream => {
       stream.userData = Protomux.from(stream);
       this.#openSync(stream);
+      this.emit('connection', stream); // other features (Gib Job DMs) open their own channels on the same mux
       stream.once('close', () => this.emit('peers', this.peerCount));
       this.emit('peers', this.peerCount);
     });
@@ -154,7 +155,7 @@ export class Gossip extends EventEmitter {
   }
 
   async #sendHistory(channel, message) {
-    const all = this.history();
+    const all = this.history(HISTORY_LIMIT); // the app picks which messages matter most (Board.recent)
     const recent = all.length > HISTORY_LIMIT ? all.slice(-HISTORY_LIMIT) : all;
     let batch = [];
     let size = 0;

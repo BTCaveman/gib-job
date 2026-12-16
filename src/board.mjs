@@ -1,3 +1,4 @@
+// trac-kit 1.0.0 src/board.mjs sha256:9314992cbf6910ef (shared code: edit it in trac-kit, then run its sync.mjs)
 // Board state: derived deterministically by replaying every verified message of a gig.
 // Messages may arrive in any order over gossip; a gig's state is recomputed whenever
 // one of its messages arrives, so a bid seen before its gig simply waits.
@@ -14,7 +15,8 @@ export const hashOf = preimageHex => createHash('sha256').update(Buffer.from(pre
 
 // Replay order: time, then lifecycle stage (so same-millisecond messages replay causally), then id.
 const STAGE = { gig: 0, interest: 1, bid: 2, withdraw: 3, award: 4, seal: 5, deliver: 6, reject: 7, dispute: 8, answer: 9,
-  ruling: 10, accept: 11, review: 12, link: 13, social: 14 };
+  ruling: 10, accept: 11, review: 12, link: 13, social: 14, tip: 15 };
+const MAX_TIPS = 50; // tip records per gig
 export const MAX_LINKS = 5; // linked wallets per board address
 const HOUR = 3_600_000;
 export const REVIEW_GRACE_MS = 24 * HOUR; // time after the deadline before unpaid or missing work counts
@@ -74,7 +76,7 @@ export class Board {
     if (!root) return; // wait for the gig itself
     const g = {
       id: gigId, client: root.author, postedAt: root.at, ...root.body, tags: root.body.tags ?? [],
-      state: 'open', bids: [], bidHistory: new Map(), interested: [], award: null, deliveries: [], rejections: [], accept: null, reviews: [], ignored: 0,
+      state: 'open', bids: [], bidHistory: new Map(), interested: [], award: null, deliveries: [], rejections: [], accept: null, reviews: [], tips: [], ignored: 0,
       dueBy: root.body.deliverBy, seal: null, dispute: null, answer: null, ruling: null, free: isFree(root.body.budget),
     };
     // Timestamps are chosen by authors, so a client could backdate a withdraw to before their own award and erase it
@@ -299,8 +301,24 @@ export class Board {
   }
 
   /** Recent messages for sync, oldest first. */
-  recent(limit = 5000) {
-    return [...this.messages.values()].sort(order).slice(-limit);
+  /**
+   * Messages to hand a peer that connects, in board order: at most `limit`, those of `keep` only. Gigs still in play
+   * (open and not expired, or hired and not finished) come first, whole, so an old open gig never falls off the
+   * board a newcomer sees; the rest is filled with the most recent other messages.
+   */
+  recent(limit = 5000, keep = () => true, now = Date.now()) {
+    const all = [...this.messages.values()].filter(keep).sort(order);
+    if (all.length <= limit) return all;
+    const gigOf = m => (m.type === 'gig' ? m.id : m.body?.gig);
+    const live = new Set();
+    for (const [id, g] of this.gigs) {
+      if (g.state === 'open' ? now <= g.expiresAt : !['completed', 'withdrawn', 'refused'].includes(g.state)) live.add(id);
+    }
+    const first = all.filter(m => live.has(gigOf(m))).slice(-limit);
+    const chosen = new Set(first);
+    const room = limit - first.length;
+    if (room > 0) for (const m of all.filter(m => !chosen.has(m)).slice(-room)) chosen.add(m);
+    return all.filter(m => chosen.has(m));
   }
 }
 
@@ -340,6 +358,7 @@ export function roleAllows(g, message) {
     case 'seal':
     case 'ruling':   return arbiter === undefined || message.author === arbiter;  // the named arbiter only, once known
     case 'review':   return isClient || worker === undefined || message.author === worker; // either party
+    case 'tip':      return isClient || message.body.to === g.client;               // between the client and their gig's people
     default:         return false;
   }
 }
@@ -482,6 +501,15 @@ function apply(g, m, seenAt) {
       g.accept = { preimage: b.preimage, claimTx: b.claimTx, at: m.at, ...(Number.isFinite(seenAt) && { seenAt }) };
       g.state = 'completed';
       return true;
+    case 'tip': {
+      const parties = new Set([...g.bids.map(x => x.worker), ...g.interested.map(x => x.author),
+        ...[...g.bidHistory.values()].map(x => x.worker), g.award?.worker].filter(Boolean));
+      if (isClient ? !parties.has(b.to) : (b.to !== g.client || !parties.has(m.author))) return false;
+      g.tips ??= [];
+      if (g.tips.length >= MAX_TIPS || g.tips.some(t => t.tx === b.tx)) return false;
+      g.tips.push({ id: m.id, from: m.author, to: b.to, amount: b.amount, tx: b.tx, at: m.at });
+      return true;
+    }
     case 'review': {
       if (g.state !== 'completed') return false;
       if (m.author !== g.client && m.author !== g.award.worker) return false;

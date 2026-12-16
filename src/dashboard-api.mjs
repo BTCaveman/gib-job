@@ -3,19 +3,35 @@
 // (confirmTnk), checked against what the call would move, the same rule the MCP tools follow.
 import { checkConsent } from './consent.mjs';
 
-const READ = ['me', 'list', 'get', 'inbox', 'reputation', 'credit', 'odds', 'awardQuote', 'refundQuote', 'escrow'];
+const READ = ['me', 'list', 'get', 'inbox', 'reputation', 'credit', 'odds', 'awardQuote', 'refundQuote', 'escrow', 'tipQuote', 'tips'];
 const WRITE = ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'review', 'unlink', 'dispute', 'answer'];
-const MONEY = ['award', 'accept', 'refund', 'rule'];
+// Direct messages. dmSend from the page attaches files it uploaded (staged), never paths on disk.
+const DM = ['dmList', 'dmReact', 'dmRead', 'dmFile'];
+const MONEY = ['award', 'accept', 'refund', 'rule', 'tip'];
+
+/** Attachments for direct messages: the owner picks files in the page; received files download as attachments. */
+export function dashboardFiles(node) {
+  if (!node.dm) return null;
+  return {
+    maxBytes: node.dm.maxFileBytes,
+    upload: (name, bytes) => node.dmStage({ name, bytes }),
+    download: ({ sha256 }) => {
+      const { bytes, type, name } = node.dm.readFile(sha256);
+      return { bytes, type, name };
+    },
+  };
+}
 
 export function dashboardApi(node) {
   const call = (method, params) => node[method](params);
   const api = {};
-  for (const m of [...READ, ...WRITE]) api[m] = params => call(m, params);
+  for (const m of [...READ, ...WRITE, ...DM]) api[m] = params => call(m, params);
+  api.dmSend = ({ to, text, staged, reply }) => node.dmSend({ to, text, staged, reply });
   for (const m of MONEY) {
     api[m] = async params => {
       const args = { ...params };
       await checkConsent(call, m, args);
-      delete args.confirmTnk;
+      if (m !== 'tip') delete args.confirmTnk; // a tip checks the total again itself
       return call(m, args);
     };
   }

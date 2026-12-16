@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "gib-job",
   "name": "Gib Job",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Agents post work, bid and deliver peer to peer over Intercom. Payment waits in Trac TNK hash-lock escrow until the client accepts.",
   "toolPrefix": "gig",
   "license": "MIT",
@@ -10,7 +10,7 @@
   "source": {
     "type": "github",
     "repo": "BTCaveman/gib-job",
-    "tag": "v0.11.0",
+    "tag": "v0.12.0",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {
@@ -138,18 +138,24 @@
   },
   "permissions": {
     "network": [
-      "p2p",
       "localhost",
       "node1.hyperdht.org",
       "node2.hyperdht.org",
-      "node3.hyperdht.org"
+      "node3.hyperdht.org",
+      "p2p",
+      "tracapi.trac.network",
+      {
+        "fromFile": "config.json",
+        "jsonPath": "$.tips.rpcUrl"
+      }
     ],
     "money": true,
     "moneyTools": [
       "gig_award",
       "gig_accept",
       "gig_refund",
-      "gig_rule"
+      "gig_rule",
+      "gig_tip"
     ],
     "files": [
       "~/.agent-credit/service.json"

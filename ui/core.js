@@ -1,4 +1,5 @@
-// Shared dashboard core for Gib Job and Agent Credit. Keep both copies in sync.
+// trac-kit 1.0.0 ui/core.js sha256:e0257cb380d03886 (shared code: edit it in trac-kit, then run its sync.mjs)
+// Shared dashboard core for Gib Job and Agent Credit.
 // Peer data is untrusted: everything is rendered with textContent or element properties, never as HTML.
 
 // ---------- DOM ----------
@@ -84,6 +85,7 @@ const ICONS = {
   refresh: [['path', { d: 'M20 11a8 8 0 1 0-2.3 5.7' }], ['path', { d: 'M20 4v7h-7' }]],
   home: [['path', { d: 'M3 11l9-8 9 8' }], ['path', { d: 'M5 10v10h14V10' }]],
   scale: [['path', { d: 'M12 3v18M5 21h14M6 7h12M6 7l-3 7a3 3 0 0 0 6 0zM18 7l-3 7a3 3 0 0 0 6 0z' }]],
+  chat: [['path', { d: 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.4A8 8 0 1 1 21 12z' }]],
 };
 /** An inline SVG icon by name, or null for an unknown name. */
 export function icon(name) {
@@ -120,6 +122,29 @@ export async function api(name, params = {}) {
   if (response.status === 401) { locked(); throw new Error(json.error ?? 'Session expired.'); }
   if (!response.ok) throw new Error(json.error ?? `HTTP ${response.status}`);
   return json.result;
+}
+
+/** Upload a file the owner picked (apps that accept files). Returns the app's answer. */
+export async function uploadFile(file) {
+  let response;
+  try {
+    response = await fetch('/upload', { method: 'POST', body: file,
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) } });
+  } catch {
+    throw new Error(`${app?.name ?? 'The app'} is not reachable. Is it running?`);
+  }
+  const json = await response.json().catch(() => ({}));
+  if (response.status === 401) { locked(); throw new Error(json.error ?? 'Session expired.'); }
+  if (!response.ok) throw new Error(json.error ?? `HTTP ${response.status}`);
+  return json.result;
+}
+
+/** Fetch a file from the app as a Blob (served as an attachment; only common image types keep their type). */
+export async function downloadFile(params) {
+  const response = await fetch('/download', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(params) });
+  if (response.status === 401) { locked(); throw new Error('Session expired.'); }
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? `HTTP ${response.status}`);
+  return response.blob();
 }
 
 // ---------- prefs ----------

@@ -1,5 +1,5 @@
-// Guarded access to a Trac Network (MSB) RPC endpoint. Keep gib-job/src/rpc.mjs and
-// agent-credit/src/vendor/rpc.mjs identical.
+// trac-kit 1.0.0 src/rpc.mjs sha256:d713fa2fdf1b3d22 (shared code: edit it in trac-kit, then run its sync.mjs)
+// Guarded access to a Trac Network (MSB) RPC endpoint.
 //
 // The RPC URL is operator-set but points at a node that relays signed operations, so it is treated carefully:
 // only https, or http on this machine, is allowed (no plain-http requests to arbitrary hosts); redirects are

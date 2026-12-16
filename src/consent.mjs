@@ -8,7 +8,7 @@ const sameAmount = (a, b) => {
 
 /** Check confirmTnk against the full amount the tool would actually move. */
 export async function checkConsent(call, method, args) {
-  if (!['award', 'accept', 'refund', 'rule'].includes(method)) return;
+  if (!['award', 'accept', 'refund', 'rule', 'tip'].includes(method)) return;
   if (method === 'rule' && args.decision !== 'worker') return; // a ruling for the client moves nothing
   // A free gig moves no TNK at all (award, accept), so there is nothing to confirm. Refunding one fails on its own.
   if (method === 'award' || method === 'accept') {
@@ -17,7 +17,10 @@ export async function checkConsent(call, method, args) {
   }
   if (args.confirmTnk === undefined) throw new Error('This tool moves TNK. Show the full cost to the user and pass the approved amount as confirmTnk.');
   let expected;
-  if (method === 'award') {
+  if (method === 'tip') {
+    // The tip plus the network fee to send it. A tip cannot be refunded.
+    expected = (await call('tipQuote', { to: args.to, amount: args.amount, ...(args.gig !== undefined && { gig: args.gig }) })).totalTnk;
+  } else if (method === 'award') {
     // The full cost: the escrow (price + platform fee) plus the network fee to send the lock.
     const quote = await call('awardQuote', { gig: args.gig, bid: args.bid, ...(args.arbiter !== undefined && { arbiter: args.arbiter }) });
     expected = quote.grandTotalTnk ?? quote.totalTnk;
