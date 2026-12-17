@@ -14,6 +14,12 @@ const BPS = 10_000n;
 // Fee recipients per Trac address prefix (one for each network). Both are the same Gib Job fee key: testtrac1… on
 // testnet and its trac1… address on mainnet (real TNK, used only when a node runs with network "mainnet").
 export const FEE_RECIPIENTS = Object.freeze({
+  testtrac: 'testtrac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gsthyfnt',
+  trac: 'trac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gs5h25m7',
+});
+
+// The fee key used up to 0.13.1. Escrows from clients that have not updated yet still pay it: accepted, not flagged.
+export const LEGACY_FEE_RECIPIENTS = Object.freeze({
   testtrac: 'testtrac12807lj04yzqk8sj9p93nheu0me4w4j9g34nzvu9k846kjguunh4qxahenx',
   trac: 'trac12807lj04yzqk8sj9p93nheu0me4w4j9g34nzvu9k846kjguunh4qeaeymn',
 });
@@ -44,7 +50,9 @@ export function feeProblems(onChain, priceUnits, client) {
   const paid = typeof raw === 'string' && /^\d{1,40}$/.test(raw) ? BigInt(raw) : 0n;
   if (paid === 0n) return [`No ${feePercent()} Gib Job fee in this escrow.`];
   const problems = [];
-  if (onChain.additionalFeeRecipientAddress !== recipient) problems.push('The escrow fee goes to an address that is not Gib Job\'s.');
+  const to = onChain.additionalFeeRecipientAddress;
+  const legacy = LEGACY_FEE_RECIPIENTS[/^([a-z]{1,16})1/.exec(client ?? '')?.[1]];
+  if (to !== recipient && to !== legacy) problems.push('The escrow fee goes to an address that is not Gib Job\'s.');
   if (paid < feeUnits(priceUnits)) problems.push(`The escrow fee is below Gib Job's ${feePercent()}.`);
   return problems;
 }

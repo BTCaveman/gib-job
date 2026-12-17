@@ -215,9 +215,10 @@ Example: hiring a worker for 4 TNK locks 4.01 TNK. On accept the worker gets 4 T
 refund the client gets all 4.01 TNK back.
 
 How it works: Trac's native escrow (HTLC) has a fee amount and a fee recipient next to the worker's amount, so the
-split happens on chain in the claim transaction. The recipient (in `src/fee.mjs`) is one Gib Job fee key: on testnet
-`testtrac12807lj04yzqk8sj9p93nheu0me4w4j9g34nzvu9k846kjguunh4qxahenx`, on mainnet the same key as
-`trac12807lj04yzqk8sj9p93nheu0me4w4j9g34nzvu9k846kjguunh4qeaeymn`. Gib Job is open source
+split happens on chain in the claim transaction. The recipient (in `src/fee.mjs`) is one Gib Job fee key: on mainnet
+`trac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gs5h25m7`, on testnet the same key as
+`testtrac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gsthyfnt`. Tips to "platform" go there too.
+Escrows from clients older than 0.13.2 pay the earlier fee key and are still accepted. Gib Job is open source
 and peer to peer, so a modified client could leave the fee out. Honest nodes flag that: the worker's `gig_escrow`
 check warns, and the payment counts as unverified (`no-fee`) for credit scores, in Gib Job and in Agent Credit.
 

@@ -1,5 +1,5 @@
-// trac-kit 1.0.0 src/dashboard.mjs sha256:17d858ad5d94e2b4 (shared code: edit it in trac-kit, then run its sync.mjs)
-// Owner dashboard: a local web page served on 127.0.0.1, shared by Gib Job and Agent Credit.
+// trac-kit 1.0.0 src/dashboard.mjs sha256:70c94073e17dfb73 (shared code: edit it in trac-kit, then run its sync.mjs)
+// Owner dashboard: a local web page served on 127.0.0.1, shared by Gib Job, Agent Credit and TracVPN.
 //
 // Security model
 // - Binds 127.0.0.1 only. Requests whose Host header is not this loopback address are refused (DNS rebinding).

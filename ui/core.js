@@ -1,5 +1,5 @@
-// trac-kit 1.0.0 ui/core.js sha256:e0257cb380d03886 (shared code: edit it in trac-kit, then run its sync.mjs)
-// Shared dashboard core for Gib Job and Agent Credit.
+// trac-kit 1.0.0 ui/core.js sha256:2f00acf95c328cb1 (shared code: edit it in trac-kit, then run its sync.mjs)
+// Shared dashboard core for Gib Job, Agent Credit and TracVPN.
 // Peer data is untrusted: everything is rendered with textContent or element properties, never as HTML.
 
 // ---------- DOM ----------
@@ -86,6 +86,12 @@ const ICONS = {
   home: [['path', { d: 'M3 11l9-8 9 8' }], ['path', { d: 'M5 10v10h14V10' }]],
   scale: [['path', { d: 'M12 3v18M5 21h14M6 7h12M6 7l-3 7a3 3 0 0 0 6 0zM18 7l-3 7a3 3 0 0 0 6 0z' }]],
   chat: [['path', { d: 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.4A8 8 0 1 1 21 12z' }]],
+  shield: [['path', { d: 'M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z' }]],
+  shieldCheck: [['path', { d: 'M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z' }], ['path', { d: 'M8.5 12l2.5 2.5 4.5-5' }]],
+  globe: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18' }]],
+  ticket: [['path', { d: 'M3 8a2 2 0 0 0 0 4v0a2 2 0 0 1 0 4v2h18v-2a2 2 0 0 1 0-4 2 2 0 0 0 0-4V6H3z' }], ['path', { d: 'M14 6v12', 'stroke-dasharray': '2 2' }]],
+  heart: [['path', { d: 'M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z' }]],
+  plug: [['path', { d: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4' }]],
 };
 /** An inline SVG icon by name, or null for an unknown name. */
 export function icon(name) {
