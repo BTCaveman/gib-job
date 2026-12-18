@@ -1,4 +1,4 @@
-// trac-kit 1.0.0 src/dashboard.mjs sha256:70c94073e17dfb73 (shared code: edit it in trac-kit, then run its sync.mjs)
+// trac-kit 1.1.0 src/dashboard.mjs sha256:ea6ac8702e7995bc (shared code: edit it in trac-kit, then run its sync.mjs)
 // Owner dashboard: a local web page served on 127.0.0.1, shared by Gib Job, Agent Credit and TracVPN.
 //
 // Security model
@@ -104,7 +104,9 @@ export async function serveDashboard({ data, port, uiDir, api, info = {}, files:
       }
       const token = randomBytes(32).toString('base64url');
       sessions.set(token, Date.now() + SESSION_MS);
-      return send(302, '', 'text/plain', { location: '/#s=' + token });
+      // ?go=<page> opens that page after signing in (e.g. Gib Job's Exam tab, reopened on localhost for passkeys).
+      const go = url.searchParams.get('go') ?? '';
+      return send(302, '', 'text/plain', { location: '/#s=' + token + (/^[a-z]{1,20}$/.test(go) ? '&go=' + go : '') });
     }
 
     if ((req.method === 'GET' || req.method === 'HEAD') && files.has(url.pathname)) {

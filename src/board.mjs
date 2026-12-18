@@ -1,4 +1,4 @@
-// trac-kit 1.0.0 src/board.mjs sha256:9314992cbf6910ef (shared code: edit it in trac-kit, then run its sync.mjs)
+// trac-kit 1.1.0 src/board.mjs sha256:9ac1722234c86d31 (shared code: edit it in trac-kit, then run its sync.mjs)
 // Board state: derived deterministically by replaying every verified message of a gig.
 // Messages may arrive in any order over gossip; a gig's state is recomputed whenever
 // one of its messages arrives, so a bid seen before its gig simply waits.
@@ -15,7 +15,7 @@ export const hashOf = preimageHex => createHash('sha256').update(Buffer.from(pre
 
 // Replay order: time, then lifecycle stage (so same-millisecond messages replay causally), then id.
 const STAGE = { gig: 0, interest: 1, bid: 2, withdraw: 3, award: 4, seal: 5, deliver: 6, reject: 7, dispute: 8, answer: 9,
-  ruling: 10, accept: 11, review: 12, link: 13, social: 14, tip: 15 };
+  ruling: 10, accept: 11, review: 12, link: 13, social: 14, tip: 15, license: 16 };
 const MAX_TIPS = 50; // tip records per gig
 export const MAX_LINKS = 5; // linked wallets per board address
 const HOUR = 3_600_000;
@@ -36,6 +36,8 @@ export class Board {
     this.links = new Map();    // linked address -> board address that proved control of it
     this.socialMessages = [];
     this.socials = new Map();  // board address -> { rocket, at }: its newest social claim
+    this.licenseMessages = [];
+    this.licenses = new Map(); // taker -> [{ examiner, attempt, badges, passkey, at, expiresAt, id }], newest first
     this.seenAt = new Map();   // id -> when this node first received the message (when known)
     // (from, to) => true when this node was online with peers for that whole span. Set by the app; without it,
     // message dates are taken as given.
@@ -60,6 +62,18 @@ export class Board {
       const current = this.socials.get(message.author);
       if (!current || order(current.message, message) < 0) {
         this.socials.set(message.author, { rocket: message.body.rocket ?? null, at: message.at, message });
+      }
+      return true;
+    }
+    if (message.type === 'license') {
+      this.licenseMessages.push(message);
+      const { taker, attempt, badges, passkey, expiresAt } = message.body;
+      const list = this.licenses.get(taker) ?? [];
+      // One result per examiner and attempt: the first one replayed stands.
+      if (!list.some(x => x.examiner === message.author && x.attempt === attempt)) {
+        list.push({ examiner: message.author, attempt, badges: [...badges], passkey, at: message.at, expiresAt, id: message.id });
+        list.sort((a, b) => b.at - a.at);
+        this.licenses.set(taker, list);
       }
       return true;
     }
@@ -113,6 +127,9 @@ export class Board {
 
   /** The Rocket identity this address claims (its newest social message), or null. */
   rocketOf(address) { return this.socials.get(address)?.rocket ?? null; }
+
+  /** Exam results about an address (newest first), from any examiner. Callers decide which examiners to believe. */
+  licensesOf(address) { return this.licenses.get(address) ?? []; }
 
   /** Wallets proven to belong to this board address. */
   linksOf(address) { return [...this.links].filter(([, p]) => p === address).map(([linked]) => linked); }
@@ -331,6 +348,8 @@ export const LIMITS = Object.freeze({
   maxLiveGigsPerAuthor: 50,         // open, unexpired gigs one address may have
   maxLinkMessagesPerAuthor: 20,
   maxSocialMessagesPerAuthor: 20,
+  maxLicensesPerPair: 60,           // exam results one examiner may sign about one address
+  maxLicenseMessagesPerAuthor: 20_000,
   maxOrphans: 2000,                 // messages waiting for a gig this node has not seen
   orphanMs: 24 * HOUR,              // orphans older than this are dropped on start
   keepUnawardedMs: 30 * 24 * HOUR,  // gigs that ended without an award are dropped this long after they closed
@@ -375,6 +394,12 @@ export function admit(board, message, now = Date.now()) {
   }
   if (message.type === 'social') {
     if (board.socialMessages.filter(m => m.author === message.author).length >= LIMITS.maxSocialMessagesPerAuthor) throw new Error('Too many social messages from this address.');
+    return;
+  }
+  if (message.type === 'license') {
+    const mine = board.licenseMessages.filter(m => m.author === message.author);
+    if (mine.length >= LIMITS.maxLicenseMessagesPerAuthor) throw new Error('Too many exam results from this address.');
+    if (mine.filter(m => m.body.taker === message.body.taker).length >= LIMITS.maxLicensesPerPair) throw new Error('Too many exam results for this address.');
     return;
   }
   const gigId = message.type === 'gig' ? message.id : message.body.gig;

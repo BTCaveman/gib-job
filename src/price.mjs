@@ -1,4 +1,4 @@
-// trac-kit 1.0.0 src/price.mjs sha256:0f1d56eea6913c51 (shared code: edit it in trac-kit, then run its sync.mjs)
+// trac-kit 1.1.0 src/price.mjs sha256:0f1d56eea6913c51 (shared code: edit it in trac-kit, then run its sync.mjs)
 // Dollar prices for TNK, read from the owner's own Gator node (intercom-gator) over its local API.
 //
 // Gator listens on 127.0.0.1 (default port 7420). Its agent token reaches this app only if the owner gives it: the

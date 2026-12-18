@@ -109,3 +109,25 @@ test('history sync refuses an oversized batch and closes the stream', async t =>
   await new Promise(r => setTimeout(r, 1500));
   assert.deepEqual(heard.map(m => m.id), ['small']);
 });
+
+test('a message broadcast before the board channel is joined still goes out, and later ones do too', async t => {
+  const { GigNode } = await import('../src/node.mjs');
+  const { DEFAULTS, newWallet, tempDir } = await import('./helpers.mjs');
+  const d = tempDir(t);
+  const testnet = await createTestnet(3);
+  t.after(() => testnet.destroy());
+  const network = 'test-' + Math.random();
+  const make = async name => {
+    const n = new GigNode({ data: join(d, name), wallet: await newWallet(), rail: null, bootstrap: testnet.bootstrap, config: { ...DEFAULTS, network } });
+    await n.start();
+    t.after(() => n.stop());
+    return n;
+  };
+  const a = await make('a');
+  const early = a.post({ title: 'Posted while joining', brief: 'x', budget: '0' }); // before the channel is joined
+  const b = await make('b');
+  await until(() => a.gossip.peerCount > 0 && b.gossip.peerCount > 0, 'peers');
+  const late = a.post({ title: 'Posted later', brief: 'x', budget: '0' });
+  await until(() => b.board.gigs.has(late.id), 'the later broadcast');
+  await until(() => b.board.gigs.has(early.id), 'the early one (broadcast or history)');
+});

@@ -42,6 +42,20 @@ function markDm(out, flag) {
   if (out.sha256 && out.mine === false) rename(out, 'name', flag);
 }
 
+// The Sealed Brief paper comes from the examiner (another peer): its job, catalog names, notices, the examiner's notes,
+// and the human's replies (typed on this machine, but they may quote anything) are all data.
+function markExam(out, flag) {
+  const p = out.paper;
+  if (p) {
+    rename(p, 'job', flag); rename(p, 'shop', flag);
+    if (Array.isArray(p.notices)) { p.untrustedNotices = p.notices; delete p.notices; flag.touched = true; }
+    for (const i of p.catalog ?? []) rename(i, 'name', flag);
+  }
+  for (const n of out.notes ?? []) rename(n, 'text', flag);
+  for (const m of out.chat ?? []) if (m.from !== 'agent') rename(m, 'text', flag);
+  for (const s of out.result?.explain ?? []) if (typeof s === 'string') flag.touched = true;
+}
+
 const DM_METHODS = new Set(['dmList', 'dmMessages', 'dmThreads', 'dmContacts', 'dmSend', 'dmFile', 'dmReact']);
 
 export function markAgentOutput(method, result) {
@@ -60,7 +74,8 @@ export function markAgentOutput(method, result) {
     out = { items };
   } else {
     out = structuredClone(result);
-    if (method === 'social' || method === 'rocketLink') rename(out, 'handle', flag); // Rocket handles are chosen by their owners
+    if (method === 'examPaper') markExam(out, flag);
+    else if (method === 'social' || method === 'rocketLink') rename(out, 'handle', flag); // Rocket handles are chosen by their owners
     else if (method === 'share') rename(out, 'text', flag);                          // embeds the gig's (cleaned) title
     else markGig(out, flag);
   }

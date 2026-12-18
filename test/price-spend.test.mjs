@@ -1,4 +1,4 @@
-// trac-kit 1.0.0 test/price-spend.test.mjs sha256:d93aaaf216de8d96 (shared code: edit it in trac-kit, then run its sync.mjs)
+// trac-kit 1.1.0 test/price-spend.test.mjs sha256:d93aaaf216de8d96 (shared code: edit it in trac-kit, then run its sync.mjs)
 // Dollar prices from Gator and agent spending limits (shared code; this test is copied into each app that uses it).
 import test from 'node:test';
 import assert from 'node:assert/strict';

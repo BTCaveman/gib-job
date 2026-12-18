@@ -100,6 +100,12 @@ export function checkEnvelope(e, { maxFileBytes = DM_LIMITS.hardMaxFileMb * 1e6 
     if (Object.keys(b).some(k => !['target', 'emoji'].includes(k))) throw new Error('Unknown reaction field.');
     if (!HEX64.test(b.target)) throw new Error('Bad reaction target.');
     if (b.emoji !== '' && !isEmoji(b.emoji)) throw new Error('A reaction is one emoji.');
+  } else if (e.kind === 'exam') {
+    // Sealed Brief exam traffic (v0.14) between an examiner and a taker; its fields are checked by examsession.mjs.
+    if (Object.keys(b).some(k => !['t', 'a', 'd'].includes(k))) throw new Error('Unknown exam field.');
+    if (typeof b.t !== 'string' || !/^[a-z]{1,16}$/.test(b.t)) throw new Error('Bad exam step.');
+    if (b.a !== undefined && !HEX64.test(b.a)) throw new Error('Bad exam attempt.');
+    if (b.d !== undefined && (!b.d || typeof b.d !== 'object' || Array.isArray(b.d))) throw new Error('Bad exam data.');
   } else {
     throw new Error('Unknown DM kind.');
   }
@@ -421,7 +427,9 @@ export class DirectMessages extends EventEmitter {
     const added = this.#store(session.peer, e, { mine: false });
     session.send({ t: 'ack', id: e.id });
     if (!added) return;
-    if (e.kind === 'msg') {
+    if (e.kind === 'exam') {
+      this.emit('exam', { peer: session.peer, e });
+    } else if (e.kind === 'msg') {
       this.emit('message', { peer: session.peer, id: e.id, files: e.body.files?.length ?? 0 });
       this.#resumeDownloads(session.peer);
     } else {
@@ -457,6 +465,16 @@ export class DirectMessages extends EventEmitter {
     this.#store(to, e, { mine: true });
     this.#deliver(to, e);
     return this.view(to, this.#thread(to).messages.find(x => x.e.id === e.id));
+  }
+
+  /** Send one step of a Sealed Brief exam ({ t, a, d }). Kept and retried like a message, but never shown in the chat. */
+  sendExam({ to, body }) {
+    if (!isAddress(to) || to === this.address) throw new Error('Give the address of the examiner or taker.');
+    if (!this.allowed(to)) throw new Error('No exam gig is shared with that address yet.');
+    const e = signEnvelope(this.wallet, { kind: 'exam', to, net: this.network, body, at: this.#nextAt(to) });
+    this.#store(to, e, { mine: true });
+    this.#deliver(to, e);
+    return e;
   }
 
   /** React to a message with one emoji; '' removes your reaction. */
@@ -645,22 +663,24 @@ export class DirectMessages extends EventEmitter {
 
   threadList() {
     return Object.entries(this.threads).map(([peer, t]) => {
-      const last = t.messages.at(-1);
+      const chat = t.messages.filter(x => x.e.kind !== 'exam');
+      if (!chat.length) return null;
+      const last = chat.at(-1);
       return {
-        peer, online: this.#online(peer), messages: t.messages.length,
-        unread: t.messages.filter(x => !x.mine && x.e.at > (t.readAt ?? 0)).length,
-        pending: t.messages.filter(x => x.mine && x.status === 'pending').length,
+        peer, online: this.#online(peer), messages: chat.length,
+        unread: chat.filter(x => !x.mine && x.e.at > (t.readAt ?? 0)).length,
+        pending: chat.filter(x => x.mine && x.status === 'pending').length,
         lastAt: last?.e.at ?? 0,
         ...(last && { last: { mine: last.mine, text: (last.e.body.text ?? '').slice(0, 140), files: last.e.body.files?.length ?? 0 } }),
       };
-    }).sort((a, b) => b.lastAt - a.lastAt);
+    }).filter(Boolean).sort((a, b) => b.lastAt - a.lastAt);
   }
 
   messages(peer, { limit = 100, before } = {}) {
     if (!isAddress(peer)) throw new Error('Give the address of the conversation.');
     const t = this.threads[peer];
     if (!t) return [];
-    let list = t.messages;
+    let list = t.messages.filter(x => x.e.kind !== 'exam');
     if (before) list = list.filter(x => x.e.at < before);
     return list.slice(-Math.min(Math.max(1, limit), 500)).map(x => this.view(peer, x));
   }

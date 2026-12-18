@@ -9,6 +9,8 @@ const WRITE = ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'revi
 // Direct messages. dmSend from the page attaches files it uploaded (staged), never paths on disk.
 const DM = ['dmList', 'dmReact', 'dmRead', 'dmFile'];
 const MONEY = ['award', 'accept', 'refund', 'rule', 'tip'];
+// The Sealed Brief exam: the human's side lives here (start with the browser's card key and passkey, reply, approve).
+const EXAM = ['examHuman', 'examStart', 'examReply', 'examDecide', 'examPaper', 'licenses'];
 
 /** Attachments for direct messages: the owner picks files in the page; received files download as attachments. */
 export function dashboardFiles(node) {
@@ -26,7 +28,7 @@ export function dashboardFiles(node) {
 export function dashboardApi(node) {
   const call = (method, params) => node[method](params);
   const api = {};
-  for (const m of [...READ, ...WRITE, ...DM]) api[m] = params => call(m, params);
+  for (const m of [...READ, ...WRITE, ...DM, ...EXAM]) api[m] = params => call(m, params);
   api.dmSend = ({ to, text, staged, reply }) => node.dmSend({ to, text, staged, reply });
   for (const m of MONEY) {
     api[m] = async params => {

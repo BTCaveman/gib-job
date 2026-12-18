@@ -75,10 +75,14 @@ async function start() {
     process.exit(0);
   };
   if (config.dashboard.port !== 'off' && config.dashboard.port !== false) {
+    const api = dashboardApi(node);
+    // Passkeys work only on a page served from "localhost" (not 127.0.0.1, and not inside another site's frame), so the
+    // Exam tab can open itself there with a fresh one-time sign-in.
+    api.examLocalLink = () => ({ url: dashboard.ticket().url.replace('http://127.0.0.1:', 'http://localhost:') + '&go=exam' });
     try {
       dashboard = await serveDashboard({
         data, port: Number(config.dashboard.port) || 0, uiDir: fileURLToPath(new URL('../ui', import.meta.url)),
-        api: dashboardApi(node), info: { name: 'Gib Job', version: VERSION, address: wallet.address },
+        api, info: { name: 'Gib Job', version: VERSION, address: wallet.address },
         files: dashboardFiles(node),
       });
     } catch (error) {

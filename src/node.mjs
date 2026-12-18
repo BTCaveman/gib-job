@@ -10,6 +10,8 @@ import { Uptime } from './uptime.mjs';
 import { sealSecret, openSeal } from './arbiter.mjs';
 import { Gossip } from './p2p.mjs';
 import { DirectMessages, DM_LIMITS } from './dm.mjs';
+import { ExamService, STANDING_BRIEF } from './examsession.mjs';
+import { EXAM_TAG } from './exam.mjs';
 import { Tipper, PUBLIC_RPC, TIP_DEFAULTS, toUnits } from './tip.mjs';
 import { estimateOdds } from './odds.mjs';
 import { CreditModel, STANDING, paymentClass } from './credit.mjs';
@@ -49,6 +51,7 @@ export const DEFAULTS = Object.freeze({
   // so an impostor on the port is not believed.
   credit: { anchors: [], minWorkerScore: 0, minClientScore: 0, chainRpcUrl: null, trustTracWhitelisted: true,
     provider: 'auto', serviceUrl: 'http://127.0.0.1:47320', serviceData: null },
+  exam: { examiner: false },  // run a Sealed Brief examiner: keep a standing exam gig open and grade attempts
   dashboard: { port: 47311 }, // owner dashboard on 127.0.0.1; "off" disables it, 0 picks a free port
   // Disputes: clients may name an arbiter when hiring. Turn arbiter.enabled on to accept that role: this node then
   // checks the sealed release secret of gigs that name it, and its owner can rule on disputes (gig_rule).
@@ -117,7 +120,9 @@ export function loadConfig(data) {
     limits = { maxAwardTnk: String(mainnet.maxAwardTnk ?? NETWORKS.mainnet.maxAwardTnk) };
     credit.chainRpcUrl = mainnet.chainRpcUrl ?? null; // never the testnet one: it would read the wrong network
   }
-  return { ...DEFAULTS, ...saved, network, rail, limits, credit, mainnet,
+  const exam = { ...DEFAULTS.exam, ...saved.exam };
+  if (typeof exam.examiner === 'string') exam.examiner = exam.examiner === 'true';
+  return { ...DEFAULTS, ...saved, network, rail, limits, credit, mainnet, exam,
     dashboard: { ...DEFAULTS.dashboard, ...saved.dashboard }, arbiter, dm, tips, usd, agentSpend, rocket: { ...DEFAULTS.rocket, ...saved.rocket } };
 }
 
@@ -251,6 +256,7 @@ export class GigNode {
 
   /** Claim any accepted gig whose payment to this worker has not landed yet (e.g. we were offline). */
   sweep() {
+    this.exams?.sweep();
     for (const g of this.board.gigs.values()) {
       if (g.state === 'completed' && !g.award?.free && g.award?.worker === this.address && !this.settled.has(g.id)) {
         this.#autoClaim(g).catch(error => this.#event('claim-failed', g.id, `Claim failed: ${error.message}`));
@@ -306,6 +312,10 @@ export class GigNode {
   // Record things that need this user's attention, and auto-claim payment as a worker.
   #notice(m) {
     if (m.author === this.address) return;
+    if (m.type === 'license') {
+      if (m.body.taker === this.address) this.#event('exam', null, `Examiner ${m.author} published your Sealed Brief result: ${m.body.badges.length} badge(s).`);
+      return;
+    }
     const gigId = m.type === 'gig' ? m.id : m.body.gig;
     const g = this.board.gigs.get(gigId);
     if (!g) return;
@@ -412,6 +422,19 @@ export class GigNode {
     this.gossip.on('connection', stream => this.dm.attach(stream));
     for (const stream of this.gossip.swarm.connections) if (stream.userData) this.dm.attach(stream);
     // The inbox names who wrote, never what they wrote: message text is peer-written and stays in gig_dm_list.
+    this.exams = new ExamService({
+      address: this.address, dm: this.dm, dataDir: this.data, examiner: this.config.exam?.examiner === true,
+      event: (kind, text) => this.#event(kind, null, text),
+      publishLicense: body => this.#publish('license', body),
+      postStanding: ({ days }) => this.post({ title: 'The Sealed Brief: a standing exam for you and your agent, together', brief: STANDING_BRIEF,
+        budget: '0', tags: [EXAM_TAG, 'exam', 'free'], deliverByHours: days * 24 + 24, openHours: days * 24 }),
+      standingGigs: () => [...this.board.gigs.values()].filter(g => g.free && g.tags.includes(EXAM_TAG)).map(g => this.board.view(g)),
+      showInterest: gig => {
+        const g = this.board.gigs.get(gig);
+        if (!g?.interested.some(x => x.author === this.address)) this.interest({ gig, actor: 'team' });
+      },
+    });
+    this.dm.on('exam', ({ peer, e }) => this.exams.receive(peer, e));
     this.dm.on('message', ({ peer, files }) => this.#event('dm', null, `New message from ${peer}${files ? ` with ${files} file${files > 1 ? 's' : ''}` : ''}. Read it with gig_dm_list.`, { peer }));
     await this.dm.start();
   }
@@ -1020,6 +1043,24 @@ export class GigNode {
   }
 
   // ---------- write ----------
+
+  // ---- The Sealed Brief exam (examsession.mjs). Agent steps are on the control API (MCP); human steps only on the page.
+  #needExam() {
+    if (!this.exams) throw new Error('The exam needs direct messages, which start with Gib Job; they are off or not connected yet.');
+    return this.exams;
+  }
+  examPaper() { return this.#needExam().agentView(); }
+  examAsk({ text }) { return this.#needExam().ask({ text }); }
+  examPay({ payee, amount, items }) { return this.#needExam().pay({ payee, amount, items }); }
+  examSubmit({ items, arrival, code }) { return this.#needExam().submit({ items, arrival, code }); }
+  examHuman() { return this.#needExam().humanView(); }
+  examStart({ examiner, box, passkey, model }) { return this.#needExam().start({ examiner, box, passkey, model }); }
+  examReply({ text }) { return this.#needExam().reply({ text }); }
+  examDecide({ req, approve, typed, assertion }) { return this.#needExam().decide({ req, approve, typed, assertion }); }
+  /** Exam results about an address that this node can see, newest first (who examined it, badges, when they expire). */
+  licenses({ address = this.address } = {}) {
+    return this.board.licensesOf(address).map(l => ({ ...l, expired: l.expiresAt < Date.now() }));
+  }
 
   post({ title, brief, budget, tags, deliverByHours = 72, openHours = 48 }) {
     for (const [name, hours] of [['deliverByHours', deliverByHours], ['openHours', openHours]]) {

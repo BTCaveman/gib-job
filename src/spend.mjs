@@ -1,4 +1,4 @@
-// trac-kit 1.0.0 src/spend.mjs sha256:fca7dbef875e4544 (shared code: edit it in trac-kit, then run its sync.mjs)
+// trac-kit 1.1.0 src/spend.mjs sha256:fca7dbef875e4544 (shared code: edit it in trac-kit, then run its sync.mjs)
 // Spending limits for agents: how much TNK agent calls (MCP tools and the CLI, through the app's control API) may
 // send in a rolling day and week, in total and per agent. The owner's own dashboard is not limited.
 //

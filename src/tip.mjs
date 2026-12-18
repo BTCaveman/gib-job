@@ -1,4 +1,4 @@
-// trac-kit 1.0.0 src/tip.mjs sha256:bd20022829be0ef5 (shared code: edit it in trac-kit, then run its sync.mjs)
+// trac-kit 1.1.0 src/tip.mjs sha256:bd20022829be0ef5 (shared code: edit it in trac-kit, then run its sync.mjs)
 // Tips: a plain TNK transfer to someone who helped you (a worker, a client, an exit operator) or to the platform.
 //
 // - No escrow: a tip is a gift, sent at once and not refundable. It needs no HTLC, so it works on mainnet today

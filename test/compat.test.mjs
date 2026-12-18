@@ -33,5 +33,7 @@ for (const file of fixtures) {
     assert.ok(free.accept, 'the free gig was accepted');
     const tips = lines.filter(m => m.type === 'tip');
     assert.equal(paid.tips.length + free.tips.length, tips.length, 'every tip is recorded on its gig');
+    const licenses = lines.filter(m => m.type === 'license');
+    for (const l of licenses) assert.ok(board.licensesOf(l.body.taker).some(x => x.attempt === l.body.attempt), 'every licence is recorded for its taker');
   });
 }

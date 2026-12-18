@@ -1,4 +1,4 @@
-// trac-kit 1.0.0 src/p2p.mjs sha256:9ca005157910cccc (shared code: edit it in trac-kit, then run its sync.mjs)
+// trac-kit 1.1.0 src/p2p.mjs sha256:a1e79b1b2eb7a4b8 (shared code: edit it in trac-kit, then run its sync.mjs)
 // Gib Job over Intercom (Trac-Systems/intercom).
 //
 // - Live messages travel on an Intercom sidechannel, one per board network: `gib-job/v1/<network>`. Intercom's
@@ -78,6 +78,8 @@ export class Gossip extends EventEmitter {
     super();
     this.network = network;
     this.channel = channelFor(network);
+    this.joined = false;
+    this.waiting = []; // own messages broadcast before the channel was joined
     this.ingest = ingest;
     this.history = history;
     const wallet = intercomWallet(dataDir);
@@ -104,7 +106,13 @@ export class Gossip extends EventEmitter {
   async start() {
     this.ready = this.side.start()
       .then(() => this.side.addChannel(this.channel, CHANNEL_POLICY))
-      .then(joined => { if (!joined && !this.stopped) throw new Error(`Could not join Intercom channel ${this.channel}`); })
+      .then(joined => {
+        if (!joined && !this.stopped) throw new Error(`Could not join Intercom channel ${this.channel}`);
+        this.joined = true;
+        // Messages written while joining go out now. (Sending earlier would register the channel without its policy,
+        // and every later broadcast from this node would then be dropped by its peers.)
+        for (const m of this.waiting.splice(0)) this.broadcast(m);
+      })
       .catch(error => { if (!this.stopped) this.emit('warning', error); });
     return this;
   }
@@ -114,6 +122,10 @@ export class Gossip extends EventEmitter {
   /** Send one of our own new board messages to the channel. Intercom relays it on; peers relay nothing else. */
   broadcast(message) {
     if (this.stopped) return false;
+    if (!this.joined) {
+      if (this.waiting.length < 1000) this.waiting.push(message); // peers that connect later also get it in the history sync
+      return true;
+    }
     return this.side.broadcast(this.channel, { t: 'msg', m: message });
   }
 

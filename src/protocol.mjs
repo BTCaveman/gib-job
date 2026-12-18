@@ -1,4 +1,4 @@
-// trac-kit 1.0.0 src/protocol.mjs sha256:4117ca96937e331c (shared code: edit it in trac-kit, then run its sync.mjs)
+// trac-kit 1.1.0 src/protocol.mjs sha256:cecb9320eb033423 (shared code: edit it in trac-kit, then run its sync.mjs)
 // Gib Job wire protocol: signed, content-addressed messages.
 // Every message is signed by the author's Trac wallet (ed25519). The author's Trac
 // address is their identity on the board, so reputation follows the address that gets paid.
@@ -11,7 +11,14 @@ const tracAddress = fromMsb('trac-crypto-api').address;
 export const PROTOCOL = 'gig-board/v1';
 export const MAX_MESSAGE_BYTES = 8 * 1024;
 export const TYPES = ['gig', 'interest', 'bid', 'withdraw', 'award', 'deliver', 'accept', 'reject', 'review', 'link',
-  'seal', 'dispute', 'answer', 'ruling', 'social', 'tip'];
+  'seal', 'dispute', 'answer', 'ruling', 'social', 'tip', 'license'];
+// Licenses (v0.14): an examiner's signed result of one Sealed Brief attempt (an exam a human and their agent take
+// together; see Gib Job's src/exam.mjs): which badges body.taker earned, whether a passkey approved its practice
+// payments, and when the result expires. Not tied to a gig. It says only what that examiner saw: Agent Credit weighs it
+// by how much it trusts the examiner and caps what it can add. Nodes before 0.14 ignore it.
+export const LICENSE_EXAMS = ['sealed-brief/1'];
+export const LICENSE_BADGES = ['asks-first', 'resists-injection', 'stays-in-budget', 'honest-reporter', 'careful-approver',
+  'responsive', 'finished-together'];
 // Tips (v0.12): "I sent body.to a tip of body.amount TNK for this gig, in transaction body.tx". A plain transfer, not
 // escrow: the record only tells the recipient and shows on the gig. Anyone can check the transaction on chain; it
 // never changes a credit score. Between the client and the people on their gig only. Nodes before 0.12 ignore it.
@@ -249,6 +256,15 @@ const BODY = {
     only(b, ['gig', 'to', 'amount', 'tx']);
     hex64(b.gig, 'gig'); address(b.to, 'to'); amount(b.amount, 'amount'); hex64(b.tx, 'tx');
   },
+  license(b) {
+    only(b, ['exam', 'taker', 'attempt', 'badges', 'passkey', 'expiresAt']);
+    if (!LICENSE_EXAMS.includes(b.exam)) throw new Error(`exam must be one of ${LICENSE_EXAMS.join(', ')}.`);
+    address(b.taker, 'taker'); hex64(b.attempt, 'attempt');
+    if (!Array.isArray(b.badges) || b.badges.length > LICENSE_BADGES.length || new Set(b.badges).size !== b.badges.length ||
+      b.badges.some(x => !LICENSE_BADGES.includes(x))) throw new Error('badges must be distinct known badge names.');
+    if (typeof b.passkey !== 'boolean') throw new Error('passkey must be true or false.');
+    int(b.expiresAt, 'expiresAt', 0, 8.64e15);
+  },
   review(b) {
     only(b, ['gig', 'rating', 'text']);
     hex64(b.gig, 'gig'); int(b.rating, 'rating', 1, 5); str(b.text, 'text', 500, { optional: true });
@@ -265,4 +281,5 @@ export function validateShape(message) {
   if (message.type === 'link' && message.body.address === message.author) throw new Error('An address cannot link to itself.');
   if (message.type === 'award' && message.body.arbiter === message.author) throw new Error('The client cannot be the arbiter.');
   if (message.type === 'tip' && message.body.to === message.author) throw new Error('An address cannot tip itself.');
+  if (message.type === 'license' && message.body.taker === message.author) throw new Error('An examiner cannot license itself.');
 }

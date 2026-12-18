@@ -9,9 +9,11 @@ const controlFile = data => join(data, 'control.json');
 
 export const METHODS = {
   read: ['me', 'list', 'get', 'inbox', 'reputation', 'credit', 'awardQuote', 'refundQuote', 'escrow', 'panel', 'odds', 'social',
-    'dmList', 'dmFile', 'tipQuote', 'tips', 'usdPrice', 'usdToTnk', 'agentSpend'],
+    'dmList', 'dmFile', 'tipQuote', 'tips', 'usdPrice', 'usdToTnk', 'agentSpend', 'examPaper', 'licenses'],
   write: ['post', 'interest', 'bid', 'withdraw', 'deliver', 'reject', 'review', 'link', 'unlink', 'dispute', 'answer',
-    'share', 'rocketLink', 'rocketUnlink', 'dmSend', 'dmReact', 'dmRead'],
+    'share', 'rocketLink', 'rocketUnlink', 'dmSend', 'dmReact', 'dmRead',
+    // The agent's side of the Sealed Brief exam. The human's side (start, reply, approve) is only on the owner's page.
+    'examAsk', 'examPay', 'examSubmit'],
   money: ['award', 'accept', 'refund', 'rule', 'tip'],
 };
 const ALLOWED = new Set(Object.values(METHODS).flat());

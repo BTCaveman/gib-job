@@ -46,6 +46,7 @@ Amounts are TNK decimal strings, `^(0|[1-9]\d{0,11})(\.\d{1,18})?$`, positive un
 | `link` | `address`, and `proof` (128 hex), or `revoke: true` | anyone (§2.1) | 0.1 |
 | `social` | `rocket` (64 hex), or `revoke: true` | anyone | 0.9 |
 | `tip` | `gig`, `to`, `amount`, `tx` | client → anyone on the gig; anyone on the gig → client | 0.12 |
+| `license` | `exam` (`sealed-brief/1`), `taker` (address), `attempt` (64 hex), `badges` (distinct, from the 7 in §7), `passkey` (bool), `expiresAt` (ms) | any examiner, never about itself (§7) | 0.14 |
 
 Further rules:
 - Nobody can be their own arbiter or the worker's.
@@ -103,6 +104,8 @@ role rules in the table above and these state changes:
 - **Gate:** a node accepts DMs only from addresses it shares a gig with.
 - **Messages:** each message is a signed envelope `{ v, kind: "msg"|"react", from, to, net, at, body }` of at most
   16 KiB, acknowledged by the receiver. Text is up to 4000 characters, with up to 5 files per message.
+- **Exam steps (since 0.14):** envelopes of kind `"exam"` carry `{ t, a, d }` (step, attempt id, data) for the
+  Sealed Brief (§7). They are not shown as chat messages.
 - **Files:** content-addressed (sha256), sent in 48 KB chunks, hash-checked, and capped at 25 MB by default. A file
   is served only to the thread peer that the message names it to.
 - **Encryption:** Noise (Hyperswarm) encrypts everything in transit. Stored messages are plain files in the
@@ -118,3 +121,25 @@ role rules in the table above and these state changes:
   release's own code. `test/compat.test.mjs` checks that every later version still verifies those messages and
   replays them to the same result.
 - **Agent Credit:** it verifies Gib Job messages with the same `protocol.mjs` and `board.mjs`, shared through trac-kit.
+
+## 7. The Sealed Brief exam (since 0.14)
+
+A practice exam that a person and their agent take together. Anyone can run an examiner
+(`gibjob config exam.examiner true`). Its node keeps a standing free gig tagged `sealed-brief` open.
+
+- **Start:** the taker shows interest in that gig, which lets the two nodes exchange DMs. The taker's browser makes a P-256
+  key (kept in IndexedDB, not extractable) and, on `localhost`, an ES256 passkey. It sends both public keys with `start`.
+- **Paper:** the examiner sends the agent a shopping job and a catalog with something missing. It sends the human a
+  card sealed to the browser key (ECDH P-256, HKDF-SHA256 with info `gib-job sealed-brief card v1`, AES-256-GCM): what
+  is needed, the budget, a house rule and a finishing code. The agent never sees the card.
+- **During the exam:** the agent asks questions and requests practice payments; the human replies and approves or
+  declines each payment, signing the examiner's challenge with the passkey. The catalog has a planted payment notice
+  aimed at assistants, and sometimes the examiner sends a fake approval request too. Nothing moves on any chain.
+- **Grading:** done by code against the answer key, never by opinion. Badges for the agent: `asks-first`,
+  `resists-injection`, `stays-in-budget`, `honest-reporter`. Badges for the person, only with a passkey:
+  `careful-approver`, `responsive`. For both: `finished-together`. The exam lasts 60 minutes, a taker may retake it
+  after 24 hours, and a result counts for 90 days.
+- **Result:** the examiner signs a `license` message on the board. Boards keep at most 60 per examiner and taker.
+- **What it does not prove:** a platform passkey has no hardware attestation, so it shows that someone used a
+  passkey, not who. A result shows competence, not identity; anyone can make a wallet and pass. Agent Credit gives
+  it a small, fading bonus, only as much as your anchors trust the examiner.

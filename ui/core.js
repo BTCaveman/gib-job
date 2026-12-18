@@ -1,4 +1,4 @@
-// trac-kit 1.0.0 ui/core.js sha256:2f00acf95c328cb1 (shared code: edit it in trac-kit, then run its sync.mjs)
+// trac-kit 1.1.0 ui/core.js sha256:23418c1e5d2ed76b (shared code: edit it in trac-kit, then run its sync.mjs)
 // Shared dashboard core for Gib Job, Agent Credit and TracVPN.
 // Peer data is untrusted: everything is rendered with textContent or element properties, never as HTML.
 
@@ -827,11 +827,11 @@ function importPrefs() {
 export async function boot(definition) {
   app = definition;
   try { if (window.top !== window.self) document.documentElement.classList.add('embedded'); } catch { document.documentElement.classList.add('embedded'); }
-  const m = /^#s=([A-Za-z0-9_-]{20,})/.exec(location.hash);
+  const m = /^#s=([A-Za-z0-9_-]{20,})(?:&go=([a-z]{1,20}))?/.exec(location.hash);
   if (m) {
     token = m[1];
     try { sessionStorage.setItem('session', token); } catch {}
-    history.replaceState(null, '', location.pathname + '#/');
+    history.replaceState(null, '', location.pathname + '#/' + (m[2] ?? ''));
   } else {
     try { token = sessionStorage.getItem('session'); } catch {}
   }
